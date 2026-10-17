@@ -102,7 +102,7 @@ function parseSentGifts(html) {
  * @param {{timeout?: number, log?: Function}} opts
  */
 function scanAccount(account, opts = {}) {
-    const { timeout = 60000, log = console.log, idOnly = false, onGuard = null } = opts;
+    const { timeout = 60000, loginTimeout = 0, log = console.log, idOnly = false, onGuard = null } = opts;
     const tag = `[${account.id ?? account.username}]`;
 
     return new Promise((resolve) => {
@@ -129,6 +129,7 @@ function scanAccount(account, opts = {}) {
             if (resolved) return;
             resolved = true;
             clearTimeout(timer);
+            clearTimeout(loginTimer);
             try { client.logOff(); } catch (_) {}
             resolve(result);
         };
@@ -150,6 +151,17 @@ function scanAccount(account, opts = {}) {
             log(`${tag} timeout — partial flags:`, flags);
             finish({ ok: false, reason: 'timeout', account, partial: { ...flags } });
         }, timeout);
+
+        // A separate, shorter bound on the login phase only. If neither a successful
+        // login nor a (handled) Steam Guard prompt arrives within loginTimeout, fail
+        // fast instead of holding the connection open until the full scan `timeout`
+        // (which, on the interactive sync path, is long enough to enter a 2FA code).
+        // Cleared on loggedOn and when a guard prompt is handed to an interactive
+        // caller — from then on the user's code entry is bounded by `timeout`.
+        const loginTimer = loginTimeout > 0 ? setTimeout(() => {
+            log(`${tag} login timeout (${loginTimeout}ms) — no login or Steam Guard prompt`);
+            finish({ ok: false, reason: 'login timeout', account });
+        }, loginTimeout) : null;
 
         client.on('error', (err) => {
             log(`${tag} error:`, err.message);
@@ -174,6 +186,9 @@ function scanAccount(account, opts = {}) {
             // re-emits 'steamGuard' on a wrong code, so onGuard may fire again.
             if (typeof onGuard === 'function') {
                 log(`${tag} Steam Guard required (${kind}) — awaiting code`);
+                // We reached the guard prompt, so login didn't stall. Stop the login
+                // timer; code entry is now bounded by the overall scan `timeout`.
+                clearTimeout(loginTimer);
                 onGuard(kind, callback);
                 return;
             }
@@ -192,6 +207,7 @@ function scanAccount(account, opts = {}) {
         });
 
         client.on('loggedOn', () => {
+            clearTimeout(loginTimer); // logged in — the rest is bounded by `timeout`
             steamID = client.steamID.getSteamID64();
             log(`${tag} logged in: ${steamID}`);
 

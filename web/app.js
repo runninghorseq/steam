@@ -228,6 +228,24 @@ function viewAccounts() {
             } catch (err) { toast(err.message, true); toggle.disabled = false; }
         };
 
+        // Queue a Steam password change to a fresh RANDOM one. Steam has no API for
+        // it (it is a Guard-confirmed web flow), so the Worker can't do it inline: it
+        // records the request, and the steam_change_password.py selenium script drains
+        // the queue (--drain-requests) and does the real change (random by default).
+        const chpw = el('button', { className: 'act', title: 'Queue a random Steam password change for this account' }, 'Change pass');
+        chpw.onclick = async (ev) => {
+            ev.preventDefault(); ev.stopPropagation();
+            if (!a.account_name) { toast('No login name on this account', true); return; }
+            if (!confirm(`Queue a random Steam password change for "${a.account_name}"?\n\n` +
+                `It runs when steam_change_password.py --drain-requests next runs — the ` +
+                `current password keeps working until then.`)) return;
+            chpw.disabled = true;
+            try {
+                const r = await api(`/api/accounts/${a.steam_id}/change-password`, { method: 'POST' });
+                toast(r.already ? `${a.account_name}: already queued` : `${a.account_name}: password change queued`);
+            } catch (err) { toast(err.message, true); } finally { chpw.disabled = false; }
+        };
+
         const del = el('button', { className: 'act danger', title: 'Delete this account and all its data from the DB' }, 'Delete');
         del.onclick = async () => {
             const owned = a.friend_count + a.sent_gift_count + a.pending_gift_count + a.license_count;
@@ -255,7 +273,7 @@ function viewAccounts() {
             el('td', { className: 'num' }, a.license_count),
             el('td', { className: 'dim' }, date(a.scanned_at)),
             flags,
-            el('td', { style: 'white-space:nowrap' }, toggle, ' ', del)
+            el('td', { style: 'white-space:nowrap' }, toggle, ' ', chpw, ' ', del)
         );
     }, (a) => openDetail(a.steam_id));
 
@@ -954,6 +972,19 @@ function credentialsSection(a) {
         refreshedInfo.style.color = due ? '#e5534b' : 'var(--muted)';
     };
     paintRefreshed();
+
+    // When the Steam password was last changed (stamped by the credentials endpoint,
+    // which steam_change_password.py posts a rotated password to).
+    const pwChanged = el('span', { style: 'font-size:12px; color:var(--muted)' });
+    const paintPwChanged = () => {
+        const ts = a.steam_password_changed_at;
+        if (!ts) { pwChanged.textContent = 'never changed'; return; }
+        const days = Math.floor((Date.now() / 1000 - ts) / 86400);
+        const d = new Date(ts * 1000).toISOString().slice(0, 10);
+        pwChanged.textContent = `changed ${days <= 0 ? 'today' : days + 'd ago'} (${d})`;
+    };
+    paintPwChanged();
+
     const markBtn = el('button', { className: 'act', type: 'button', style: 'font-size:11px; padding:2px 8px' }, 'Mark refreshed');
     markBtn.onclick = async () => {
         markBtn.disabled = true;
@@ -968,6 +999,7 @@ function credentialsSection(a) {
     save.onclick = async () => {
         save.disabled = true; status.textContent = 'Saving…';
         const hadNewMailToken = emailRt.value.trim() && emailRt.value.trim() !== (a.email_refresh_token ?? '');
+        const changedSteamPw = steamPw.value !== (a.steam_password ?? '');
         try {
             await api(`/api/accounts/${a.steam_id}/credentials`, {
                 method: 'POST',
@@ -980,6 +1012,7 @@ function credentialsSection(a) {
             a.email = email.value.trim(); a.email_password = emailPw.value; a.steam_password = steamPw.value;
             a.email_refresh_token = emailRt.value.trim(); a.email_client_id = emailCid.value.trim(); a.refresh_token = token.value.trim();
             if (hadNewMailToken) { a.email_token_refreshed_at = Math.floor(Date.now() / 1000); paintRefreshed(); }
+            if (changedSteamPw) { a.steam_password_changed_at = Math.floor(Date.now() / 1000); paintPwChanged(); }
             status.textContent = 'Saved'; toast('Credentials saved');
         } catch (e) { status.textContent = ''; toast(e.message, true); }
         finally { save.disabled = false; setTimeout(() => { status.textContent = ''; }, 3000); }
@@ -1015,7 +1048,7 @@ function credentialsSection(a) {
     return el('div', { style: 'max-width:560px' },
         el('div', { className: 'dim', style: 'font-size:12px; margin-bottom:12px' }, '⚠ Plaintext, stored in the database and visible to anyone with the dashboard token. Never share a screenshot.'),
         row('Steam login name', acctName),
-        row('Steam password', steamPw, copyBtn(steamPw)),
+        row('Steam password', steamPw, el('span', { style: 'display:flex; align-items:center; gap:8px' }, copyBtn(steamPw), pwChanged)),
         copyBlock,
         el('div', { style: 'border-top:1px solid var(--border); margin:14px 0 10px; padding-top:10px; font-size:12px; color:var(--muted)' }, 'Mailbox (email:pass:refresh_token:client_id)'),
         row('Email', email),

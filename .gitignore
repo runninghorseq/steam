@@ -23,3 +23,8 @@ local-migrate.db*
 # migrations/*.sql stay tracked because this is anchored to the root.
 /*.sql
 /*.sql.bak
+
+# Python bytecode + selenium debug dumps/screenshots from steam_change_password.py
+__pycache__/
+chpw_*.html
+chpw_*.png

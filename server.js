@@ -68,6 +68,12 @@ const steamQueue = [];
 // Passwords are used to log in and then dropped — never stored or logged.
 const loginSessions = new Map();
 const LOGIN_TTL_MS = 5 * 60 * 1000;
+// How long a synchronous single-account scan (/api/scan, the Mini App path) waits
+// for the login to either succeed or surface a Steam Guard prompt before giving up.
+// Keeps the HTTP request from hanging the full LOGIN_TTL_MS when a login just
+// stalls. Once a guard prompt appears, code entry is bounded by LOGIN_TTL_MS.
+const SYNC_LOGIN_TIMEOUT_MS = Number(process.env.SYNC_LOGIN_TIMEOUT_MS) >= 5000
+    ? Number(process.env.SYNC_LOGIN_TIMEOUT_MS) : 45000;
 
 function sweepLoginSessions() {
     const cutoff = Date.now() - LOGIN_TTL_MS;
@@ -145,7 +151,7 @@ function startLogin(steamID, accountName, password) {
 // to /api/accounts/login/:sid/guard and then poll /api/accounts/login/:sid for the
 // result; the scan keeps running in the background meanwhile. Like the interactive
 // /api/accounts/login flow, this bypasses the steamQueue (it is a single login).
-async function runSyncSingleScan(res, account, { idOnly }) {
+async function runSyncSingleScan(res, account, { idOnly, loginTimeout = SYNC_LOGIN_TIMEOUT_MS }) {
     sweepLoginSessions();
     const sid = crypto.randomBytes(8).toString('hex');
     const sess = {
@@ -168,7 +174,7 @@ async function runSyncSingleScan(res, account, { idOnly }) {
 
     // The scan resolves with the full result; onGuard fires if a code is needed.
     // Give it the login-session TTL so there is time to enter a code and finish.
-    const scanPromise = scanAccount(account, { timeout: LOGIN_TTL_MS, idOnly, onGuard })
+    const scanPromise = scanAccount(account, { timeout: LOGIN_TTL_MS, loginTimeout, idOnly, onGuard })
         .then((r) => {
             sess.result = r;
             sess.status = r && r.ok ? 'done' : 'error';
@@ -1188,7 +1194,7 @@ async function handleAPI(req, res, url) {
     }
 
     if (method === 'POST' && p === '/api/scan') {
-        const { text, timeout, rescan, source, addOnly, idOnly } = await readBody(req);
+        const { text, timeout, loginTimeout, rescan, source, addOnly, idOnly } = await readBody(req);
         if (!text || !String(text).trim()) return sendJSON(res, 400, { error: 'no account lines provided' });
 
         // Reuse multi_scan's parser via a short-lived temp file, so upload parsing
@@ -1275,7 +1281,8 @@ async function handleAPI(req, res, url) {
         // Telegram Mini App path). A Steam Guard prompt surfaces as need_guard + a
         // session id for the caller to supply the code. Multi stays async (a job).
         if (accounts.length === 1) {
-            return runSyncSingleScan(res, accounts[0], { idOnly: !!idOnly });
+            const lt = Number(loginTimeout) >= 5000 ? Number(loginTimeout) : SYNC_LOGIN_TIMEOUT_MS;
+            return runSyncSingleScan(res, accounts[0], { idOnly: !!idOnly, loginTimeout: lt });
         }
 
         // "SteamID only" logins are quick (no community fetch), so a shorter default.

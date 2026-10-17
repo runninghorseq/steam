@@ -276,7 +276,7 @@ const ACCOUNT_COLS = `
     a.steam_id, a.account_name, a.persona, a.country, a.email,
     a.wallet_currency, a.wallet_balance_cents, a.steam_level, a.steam_points,
     a.loan_id, a.skip_wallet, a.source, a.email_token_refreshed_at, a.scanned_at,
-    a.status, a.status_updated_at, a.note,
+    a.status, a.status_updated_at, a.note, a.steam_password_changed_at,
     (SELECT COUNT(*) FROM auth_tokens t WHERE lower(t.account_name) = lower(a.account_name)) AS has_token,
     (SELECT COUNT(*) FROM friends f WHERE f.account_steam_id = a.steam_id) AS friend_count,
     (SELECT COUNT(*) FROM sent_gifts s WHERE s.account_steam_id = a.steam_id) AS sent_gift_count,
@@ -802,8 +802,6 @@ async function handleApi(req, env, url, ctx) {
             + "GROUP BY a.steam_id ORDER BY playtime_minutes DESC LIMIT 1000")
             .bind(q, like, like, like)));
     }
-    if (method === 'DELETE' && m) return notOnWorker('Account deletion');
-
     // Bulk skip_wallet apply from a client-built filter (used by wallet_skip.js).
     // Bulk-set a free-text note on accounts (used by the sent-gifts page).
     if (method === 'POST' && p === '/api/accounts/note') {
@@ -1046,6 +1044,12 @@ function offerFilter(url) {
         if ((cols.includes('email_refresh_token') && b.email_refresh_token) || b.stamp_refreshed) {
             assign.push('email_token_refreshed_at = unixepoch()');
         }
+        // Stamp when the Steam password was last changed. steam_change_password.py
+        // writes a rotated password here, so this records the rotation's own time;
+        // a deliberate clear ('') counts as a change too.
+        if (cols.includes('steam_password')) {
+            assign.push('steam_password_changed_at = unixepoch()');
+        }
         if (assign.length) {
             await env.DB.prepare(`UPDATE accounts SET ${assign.join(', ')}, updated_at = unixepoch() WHERE steam_id = ?`).bind(...vals, m[1]).run();
         }
@@ -1061,6 +1065,92 @@ function offerFilter(url) {
         const changes = (await env.DB.prepare('UPDATE accounts SET loan_id = NULL, updated_at = unixepoch() WHERE steam_id = ?').bind(m[1]).run()).meta.changes;
         return changes ? json({ steam_id: m[1], loan_id: null }) : json({ error: 'account not found' }, 404);
     }
+
+    // Delete an account and everything it owns. The box's removeAccount() can't do
+    // this in production: the box is stateless (in-memory DB) and that cascade is
+    // raw better-sqlite3 that never reaches the mirror, so the Worker — the sole
+    // writer of Turso — owns deletion. Cascade matches remove_account.js: the
+    // account's owned rows + its auth_tokens. Cross-references in OTHER accounts'
+    // data (friends/sent_gifts/pending_gifts pointing back) are kept unless
+    // ?purge_refs=1, matching the CLI default.
+    m = /^\/api\/accounts\/(\d{17}|pending:[^/]+)$/.exec(p);
+    if (method === 'DELETE' && m) {
+        const steamId = m[1];
+        const purgeRefs = url.searchParams.get('purge_refs') === '1';
+        const acc = await env.DB.prepare('SELECT account_name FROM accounts WHERE steam_id = ?').bind(steamId).first();
+        // Count what we're about to remove so a no-op delete still 404s like the box.
+        const ownedTables = ['friends', 'licenses', 'license_apps', 'pending_gifts', 'sent_gifts', 'game_playtime'];
+        let owned = 0;
+        for (const t of ownedTables) {
+            const r = await env.DB.prepare(`SELECT COUNT(*) AS c FROM ${t} WHERE account_steam_id = ?`).bind(steamId).first();
+            owned += Number(r?.c || 0);
+        }
+        const accCountRow = await env.DB.prepare('SELECT COUNT(*) AS c FROM accounts WHERE steam_id = ?').bind(steamId).first();
+        const accRows = Number(accCountRow?.c || 0);
+        const tokRow = acc?.account_name
+            ? await env.DB.prepare('SELECT COUNT(*) AS c FROM auth_tokens WHERE lower(account_name) = lower(?)').bind(acc.account_name).first()
+            : null;
+        const tokens = Number(tokRow?.c || 0);
+        if (accRows === 0 && owned === 0 && tokens === 0) return json({ error: 'account not found' }, 404);
+
+        const stmts = [];
+        for (const t of ownedTables) stmts.push(env.DB.prepare(`DELETE FROM ${t} WHERE account_steam_id = ?`).bind(steamId));
+        stmts.push(env.DB.prepare('DELETE FROM accounts WHERE steam_id = ?').bind(steamId));
+        if (acc?.account_name) stmts.push(env.DB.prepare('DELETE FROM auth_tokens WHERE lower(account_name) = lower(?)').bind(acc.account_name));
+        if (purgeRefs) {
+            stmts.push(env.DB.prepare('DELETE FROM friends WHERE friend_steam_id = ?').bind(steamId));
+            stmts.push(env.DB.prepare('DELETE FROM sent_gifts WHERE recipient_steam_id = ?').bind(steamId));
+            stmts.push(env.DB.prepare('DELETE FROM pending_gifts WHERE sender_steam_id = ?').bind(steamId));
+        }
+        await env.DB.batch(stmts);
+        return json({ steam_id: steamId, account_name: acc?.account_name ?? null, deleted: true, owned_rows: owned, auth_tokens: tokens, purged_refs: purgeRefs });
+    }
+
+    // --- Password-rotation queue --------------------------------------------
+    // Steam has no password-change API (it's a Guard-confirmed web flow), so the
+    // dashboard can't rotate a password itself. It queues a request here; the
+    // steam_change_password.py selenium script drains the queue (--drain-requests),
+    // rotates each account to a fresh random password, and reports back. All three
+    // routes sit behind the dashboard token+password (checkAuth), and the drainer
+    // authenticates with those same secrets via the x-dashboard-* headers.
+    m = /^\/api\/accounts\/(\d{17}|pending:[^/]+)\/change-password$/.exec(p);
+    if (method === 'POST' && m) {
+        const acc = await env.DB.prepare('SELECT account_name FROM accounts WHERE steam_id = ?').bind(m[1]).first();
+        if (!acc || !acc.account_name) return json({ error: 'account not found or has no login name' }, 404);
+        // Reuse an open request rather than stacking duplicates (the unique index
+        // would reject a second one anyway — this returns it cleanly instead).
+        const open = await env.DB.prepare(
+            "SELECT id, status, requested_at FROM password_rotation_requests WHERE account_name = ? AND status IN ('pending','processing')"
+        ).bind(acc.account_name).first();
+        if (open) return json({ queued: true, already: true, account_name: acc.account_name, request: open });
+        const ts = Math.floor(Date.now() / 1000);
+        const r = await env.DB.prepare(
+            "INSERT INTO password_rotation_requests (steam_id, account_name, status, requested_at, source) VALUES (?, ?, 'pending', ?, 'dashboard')"
+        ).bind(m[1], acc.account_name, ts).run();
+        // last_row_id arrives from libSQL as a BigInt — coerce so JSON.stringify works.
+        return json({ queued: true, account_name: acc.account_name, request: { id: Number(r.meta.last_row_id), status: 'pending', requested_at: ts } });
+    }
+    if (method === 'GET' && p === '/api/change-password/requests') {
+        const status = url.searchParams.get('status') || 'pending';
+        const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 100, 1), 500);
+        const rows = await rowsOf(env.DB.prepare(
+            'SELECT id, steam_id, account_name, status, requested_at, processed_at, result, source FROM password_rotation_requests WHERE status = ? ORDER BY requested_at ASC LIMIT ?'
+        ).bind(status, limit));
+        return json({ status, count: rows.length, requests: rows });
+    }
+    m = /^\/api\/change-password\/requests\/(\d+)$/.exec(p);
+    if (method === 'POST' && m) {
+        const b = await body();
+        const status = String(b.status || '').trim();
+        const allowed = ['pending', 'processing', 'done', 'failed'];
+        if (!allowed.includes(status)) return json({ error: `status must be one of: ${allowed.join(', ')}` }, 400);
+        const terminal = status === 'done' || status === 'failed';
+        const changes = (await env.DB.prepare(
+            `UPDATE password_rotation_requests SET status = ?, result = ?, processed_at = ${terminal ? 'unixepoch()' : 'processed_at'} WHERE id = ?`
+        ).bind(status, b.result != null ? String(b.result) : null, Number(m[1])).run()).meta.changes;
+        return changes ? json({ id: Number(m[1]), status, updated: true }) : json({ error: 'request not found' }, 404);
+    }
+
     // Steam-login per-account actions -> box only
     if (method === 'POST' && (/^\/api\/accounts\/\d{17}\/(run|login|remove-friends)$/.test(p))) return proxyToBox(req, env, url);
     if (/^\/api\/accounts\/login\//.test(p)) return proxyToBox(req, env, url);
@@ -1137,6 +1227,7 @@ function offerFilter(url) {
             rescan: !!b.rescan,
             source: b.source ? String(b.source).slice(0, 255) : 'telegram',
             ...(Number(b.timeout) ? { timeout: Number(b.timeout) } : {}),
+            ...(Number(b.loginTimeout) ? { loginTimeout: Number(b.loginTimeout) } : {}),
         };
         const boxUrl = new URL(url.toString()); boxUrl.pathname = '/api/scan'; boxUrl.search = '';
         const boxReq = new Request(boxUrl.toString(), {

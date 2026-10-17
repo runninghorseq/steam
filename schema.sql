@@ -58,6 +58,9 @@ CREATE TABLE IF NOT EXISTS accounts (
                                             -- renting, sold, reserved, disabled. Published via
                                             -- the /api/accounts/feed + status webhook.
     status_updated_at     INTEGER,          -- Unix epoch the status last changed
+    steam_password_changed_at INTEGER,      -- Unix epoch the Steam password was last changed
+                                            -- via the dashboard (steam_change_password.py
+                                            -- stamps it through the credentials endpoint).
     scanned_at            INTEGER,          -- Last scan unix epoch (seconds)
     created_at            INTEGER NOT NULL DEFAULT (unixepoch()),
     updated_at            INTEGER NOT NULL DEFAULT (unixepoch())
