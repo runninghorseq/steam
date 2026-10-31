@@ -203,7 +203,7 @@ function viewAccounts() {
         { key: 'level', label: 'Lvl', num: true }, { key: 'points', label: 'Points', num: true },
         { key: 'friends', label: 'Friends', num: true }, { key: 'sent', label: 'Sent', num: true },
         { key: 'pending', label: 'Pend', num: true }, { key: 'licenses', label: 'Lic', num: true },
-        { key: 'scanned', label: 'Scanned' }, { label: 'Flags' }, { label: 'Actions' }
+        { key: 'scanned', label: 'Scanned' }, { label: 'Note' }, { label: 'Flags' }, { label: 'Actions' }
     ];
     const rows = table(cols, state.rows, (a) => {
         const flags = el('td');
@@ -272,6 +272,7 @@ function viewAccounts() {
             el('td', { className: 'num' }, a.pending_gift_count),
             el('td', { className: 'num' }, a.license_count),
             el('td', { className: 'dim' }, date(a.scanned_at)),
+            el('td', { className: 'dim', style: 'max-width:180px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap', title: a.note || '' }, a.note || '—'),
             flags,
             el('td', { style: 'white-space:nowrap' }, toggle, ' ', chpw, ' ', del)
         );
@@ -518,7 +519,7 @@ function viewSent() {
 }
 
 function viewFriends() {
-    return [toolbar({ placeholder: 'Search friend name, steamID, owning account…' }), table(
+    return [toolbar({ placeholder: 'Search friend name, steamID, owning account, gifted game…' }), table(
         [{ label: 'Account' }, { label: 'Friend' }, { label: 'SteamID' }, { label: 'Lvl', num: true }, { label: 'Added' }, { label: 'Gifted' }, { label: 'CC' }],
         state.rows,
         (f) => el('tr', {},
@@ -1082,7 +1083,7 @@ async function openDetail(steamID) {
          ['Sent gifts', a.sent_gift_count], ['Pending gifts', a.pending_gift_count],
          ['Playtime', a.playtime_minutes ? `${(a.playtime_minutes / 60).toFixed(1)} h (${a.game_count} games)` : '—'],
          ['Last scan', dateTime(a.scanned_at)], ['Source', a.source], ['Token', a.has_token ? 'cached' : 'none'],
-         ['skip_wallet', a.skip_wallet ? 'yes' : 'no'], ['loan_id', a.loan_id ?? '—'], ['Note', a.note]
+         ['skip_wallet', a.skip_wallet ? 'yes' : 'no'], ['loan_id', a.loan_id ?? '—']
         ].map(([k, v]) => el('div', {}, el('span', {}, k), el('b', {}, v ?? '—')))
     );
 
@@ -1407,7 +1408,27 @@ async function openDetail(steamID) {
     const statusBar = el('div', { className: 'toolbar', style: 'margin-bottom:14px' },
         el('span', { className: 'dim', style: 'font-size:12px' }, 'Status:'), statusSel);
 
-    body.replaceChildren(runBar, inviteBar, rfBar, tokenBar, statusBar, runLog, kv, tabs, pane);
+    // Free-text note on the account — saved to accounts.note and shown in the list.
+    const noteInput = el('input', { type: 'text', value: a.note || '', placeholder: 'note…', autocomplete: 'off',
+        style: 'flex:1; min-width:220px; padding:4px 8px; background:var(--panel); color:var(--text); border:1px solid var(--border); border-radius:6px' });
+    const noteSave = el('button', { className: 'act' }, 'Save note');
+    const noteStatus = el('span', { className: 'dim', style: 'font-size:12px' });
+    const saveNote = async () => {
+        noteSave.disabled = true; noteStatus.textContent = 'Saving…';
+        try {
+            await api('/api/accounts/note', { method: 'POST', body: JSON.stringify({ steam_ids: [a.steam_id], note: noteInput.value }) });
+            a.note = noteInput.value.trim();
+            noteStatus.textContent = 'Saved'; toast(a.note ? 'Note saved' : 'Note cleared');
+            if (state.view === 'accounts') load();
+        } catch (e) { noteStatus.textContent = ''; toast(e.message, true); }
+        finally { noteSave.disabled = false; setTimeout(() => { noteStatus.textContent = ''; }, 3000); }
+    };
+    noteSave.onclick = saveNote;
+    noteInput.onkeydown = (e) => { if (e.key === 'Enter') saveNote(); };
+    const noteBar = el('div', { className: 'toolbar', style: 'margin-bottom:14px; flex-wrap:wrap' },
+        el('span', { className: 'dim', style: 'font-size:12px' }, 'Note:'), noteInput, noteSave, noteStatus);
+
+    body.replaceChildren(runBar, inviteBar, rfBar, tokenBar, statusBar, noteBar, runLog, kv, tabs, pane);
 }
 
 // --- loading ----------------------------------------------------------------

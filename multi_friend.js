@@ -76,10 +76,8 @@ function readProcessedRawLines(fileName) {
 
 // Parse all accounts
 // FILE_NAME = 'steam_accounts.txt'
-// FILE_NAME = '/Users/lequangha/Library/Mobile Documents/com~apple~CloudDocs/fungaming/smb/1k_outlook_2005.txtresult.txt'
-// FILE_NAME = '/Users/lequangha/Library/Mobile Documents/com~apple~CloudDocs/fungaming/smb/1491_of_3k_outlook.txtresult.txt'
-FILE_NAME = '/Users/lequangha/Library/Mobile Documents/com~apple~CloudDocs/fungaming/acc_new_steam/20260806_4630_szx5HJs7Zt_half.txtresult.txt'
-// FILE_NAME = '/Users/lequangha/fungaming/fungame/steam/2650_outlook.txt.missing.txtresult.txt'
+// FILE_NAME = 'add_game_accounts.txt'
+FILE_NAME = '/Users/lequangha/Library/Mobile Documents/com~apple~CloudDocs/fungaming/acc_new_steam/20260907_2572_irgaVWIuQr.txtresult.txt'
 const allAccounts = parseSteamAccounts(FILE_NAME);
 console.log(`Loaded ${allAccounts.length} accounts from file`);
 
@@ -91,9 +89,11 @@ const ACCOUNTS_BY_LOWER = new Map(Object.keys(ACCOUNTS).map(k => [k.toLowerCase(
 const lookupAccount = (id) => ACCOUNTS[id] || ACCOUNTS_BY_LOWER.get(String(id).toLowerCase());
 
 // Which steamIDs to add — each entry resolves to one invite link via QUICK_INVITE_LINKS
-// const run = ['popr6',]
-const run = ['irenampottigw', 'caseysink']
-// const run = ['bPqXebjhSoz', 'edieserra']
+// const run = []
+const run = ['cruelFish51136', 'knuthknipem']
+// const run = ['rozardrame', 'biesesarimmj']
+
+
 // const run = ['sna09699', 'Di6Fa8Ih0Mj2']
 // const run = ['', ]
 //
@@ -114,7 +114,14 @@ const run = ['irenampottigw', 'caseysink']
 const MODE = 'redeem';
 // const MODE = 'redeem';
 
-const LOGING_TIMEOUT = 20000;
+// Time to keep clients alive after the last login (for redemptions + their retries
+// to finish before logoff) and again before the process exits. Bumped from 20s so a
+// slow redeem (a ~10s timeout + a backoff retry) isn't cut off.
+const LOGING_TIMEOUT = 35000;
+// Per-account login ceiling. steam-user can silently stall connecting (IP rate
+// limiting) without ever emitting loggedOn/error/steamGuard; without this the whole
+// batch would wait forever for that account to settle.
+const LOGIN_PER_ACCOUNT_TIMEOUT = 60000;
 
 // Set FORCE=true (or pass --force) to ignore the processed-lines filter and rerun from the top
 const FORCE = process.env.FORCE === 'true' || process.argv.includes('--force');
@@ -149,16 +156,63 @@ accounts.forEach((acc) => {
     if (runLinks.length === 0) console.log(`    → No invite links configured`);
 });
 
+// --- Proxies ---------------------------------------------------------------
+// Optionally route each account's Steam connection through a proxy so the batch
+// is spread across IPs (Steam rate-limits logins per IP). Sources, in order:
+//   - STEAM_PROXIES / STEAM_PROXY env var (comma- or newline-separated), else
+//   - a proxies.txt file next to this script (one per line, # for comments).
+// Each entry is a URL (http://user:pass@host:port or socks5://host:port) or the
+// shorthand host:port / host:port:user:pass (treated as http). Proxies are
+// assigned round-robin; with none configured, logins go out directly.
+function normalizeProxy(raw) {
+    const s = String(raw).trim();
+    if (!s || s.startsWith('#')) return null;
+    if (/^(https?|socks[45]?):\/\//i.test(s)) return s;                 // already a URL
+    const p = s.split(':');
+    if (p.length === 2) return `http://${p[0]}:${p[1]}`;                 // host:port
+    if (p.length === 4) return `http://${p[2]}:${p[3]}@${p[0]}:${p[1]}`; // host:port:user:pass
+    console.log(`WARNING: unrecognized proxy format, ignoring: ${s}`);
+    return null;
+}
+function loadProxies() {
+    const env = process.env.STEAM_PROXIES || process.env.STEAM_PROXY || '';
+    let lines = [];
+    if (env.trim()) {
+        lines = env.split(/[,\n]/);
+    } else {
+        const f = path.join(__dirname, 'proxies.txt');
+        if (fs.existsSync(f)) lines = fs.readFileSync(f, 'utf8').split('\n');
+    }
+    return lines.map(normalizeProxy).filter(Boolean);
+}
+// steam-user takes httpProxy for HTTP CONNECT proxies, socksProxy for SOCKS.
+function proxyOpts(url) {
+    if (!url) return {};
+    return /^socks/i.test(url) ? { socksProxy: url } : { httpProxy: url };
+}
+// Hide credentials when printing a proxy URL.
+function maskProxy(url) {
+    if (!url) return 'direct';
+    return url.replace(/\/\/([^:@/]+):([^@/]+)@/, '//$1:***@');
+}
+const PROXIES = loadProxies();
+console.log(PROXIES.length
+    ? `Loaded ${PROXIES.length} prox${PROXIES.length === 1 ? 'y' : 'ies'} — assigned round-robin per account`
+    : 'No proxies configured — logging in directly');
+
 // Create a Steam client for each account
-const clients = accounts.map((account) => {
+const clients = accounts.map((account, idx) => {
+    const proxy = PROXIES.length ? PROXIES[idx % PROXIES.length] : null;
     const accClient = new SteamUser({
         picCacheSize: 100,
         picsCacheAll: true,
-        changelistUpdateInterval: 10000
+        changelistUpdateInterval: 10000,
+        ...proxyOpts(proxy)
     });
 
     accClient.accountData = account;
     accClient.inviteLinks = runLinks;
+    accClient.proxyUrl = proxy;
 
 
     return accClient;
@@ -224,9 +278,21 @@ console.log('\n=== Logging in all accounts ===');
 clients.forEach((accClient, index) => {
     const account = accounts[index];
 
-    accClient.on('loggedOn', function() {
-        loginResults.success.push(account);
+    // Each account settles exactly once (logged in / skipped / failed / timed out).
+    // Guards against a double-count (e.g. an error after login) and lets the login
+    // timeout force a settle if steam-user never emits a terminal event.
+    let accountSettled = false;
+    let loginTimer = null;
+    const settleAccount = (bucket, entry) => {
+        if (accountSettled) return;
+        accountSettled = true;
+        clearTimeout(loginTimer);
+        loginResults[bucket].push(entry);
         checkAllSettled();
+    };
+
+    accClient.on('loggedOn', function() {
+        settleAccount('success', account);
         console.log(`\n[${account.id}] ${account.username} - Logged in successfully!`);
         console.log(`[${account.id}] Steam ID:`, accClient.steamID.toString());
 
@@ -242,7 +308,7 @@ clients.forEach((accClient, index) => {
         // }
 
         // Auto add games to library
-        const gameIds = [730, 440, 238960, 613100, 1590840, 599140, 3027490];
+        const gameIds = [730, 440, 238960, 613100, 1590840, 599140, 3027490, 3393110];
         accClient.requestFreeLicense(gameIds, function(err, grantedApps, grantedPackages) {
             if (!err) {
                 console.log(`[${account.id}] Games added to library:`, grantedApps);
@@ -275,22 +341,37 @@ clients.forEach((accClient, index) => {
                 }
             });
         } else if (MODE === 'redeem') {
-            // Redeem quick invite links sequentially (2s apart)
             const links = accClient.inviteLinks;
-            if (links.length === 0) {
+            if (!links || links.length === 0) {
                 console.log(`[${account.id}] No invite links configured`);
             } else {
+                // Steam rate-limits quick-invite redemptions. When many accounts hit
+                // the SAME link at once it returns ServiceUnavailable / times out, so:
+                //  - spread each account's attempts with per-account jitter, and
+                //  - retry transient failures with backoff (these almost always clear).
+                const TRANSIENT = /ServiceUnavailable|RateLimitExceeded|RateLimit|Timed out|timeout|Busy|TryAnotherCM/i;
+                const MAX = 1;
+                const redeem = (link, i, attempt = 1) => {
+                    console.log(`[${account.id}] Using invite link ${i + 1}${attempt > 1 ? ` (try ${attempt})` : ''}: ${link}`);
+                    accClient.redeemQuickInviteLink(link, function(err) {
+                        if (!err) {
+                            console.log(`[${account.id}] Successfully sent friend request via link ${i + 1}`);
+                            return;
+                        }
+                        if (TRANSIENT.test(err.message || '') && attempt < MAX) {
+                            const backoff = 3000 * attempt + Math.floor(Math.random() * 1500);
+                            console.log(`[${account.id}] link ${i + 1} ${err.message} — retry in ${backoff}ms (${attempt}/${MAX - 1})`);
+                            setTimeout(() => redeem(link, i, attempt + 1), backoff);
+                        } else {
+                            console.log(`[${account.id}] Error redeeming invite link ${i + 1}:`, err.message);
+                        }
+                    });
+                };
                 links.forEach((link, i) => {
-                    setTimeout(() => {
-                        console.log(`[${account.id}] Using invite link ${i + 1}: ${link}`);
-                        accClient.redeemQuickInviteLink(link, function(err) {
-                            if (!err) {
-                                console.log(`[${account.id}] Successfully sent friend request via link ${i + 1}`);
-                            } else {
-                                console.log(`[${account.id}] Error redeeming invite link ${i + 1}:`, err.message);
-                            }
-                        });
-                    }, i * 2000);
+                    // Base per-link spacing + per-account jitter so the whole batch
+                    // doesn't fire on the same link at the same instant.
+                    const delay = i * 3000 + Math.floor(Math.random() * 4000);
+                    setTimeout(() => redeem(link, i), delay);
                 });
             }
         } else {
@@ -325,21 +406,18 @@ clients.forEach((accClient, index) => {
         if (domain === null) {
             // Mobile authenticator required — skip this account
             console.log(`[${account.id}] ${account.username} - Skipping: Steam Guard App Code required`);
-            loginResults.skipped.push(account);
-            checkAllSettled();
+            settleAccount('skipped', account);
             accClient.logOff();
         } else {
             // Email Steam Guard — also skip
             console.log(`[${account.id}] ${account.username} - Skipping: Steam Guard email required (${domain})`);
-            loginResults.skipped.push(account);
-            checkAllSettled();
+            settleAccount('skipped', account);
             accClient.logOff();
         }
     });
 
     accClient.on('error', function(err) {
-        loginResults.failed.push({ ...account, reason: err.message });
-        checkAllSettled();
+        settleAccount('failed', { ...account, reason: err.message });
         console.log(`[${account.id}] Error:`, err.message);
     });
 
@@ -348,11 +426,17 @@ clients.forEach((accClient, index) => {
     });
 
     // Login to this account
-    console.log(`Logging in account ${account.id}/${accounts.length}: ${account.username}`);
+    console.log(`Logging in account ${account.id}/${accounts.length}: ${account.username} via ${maskProxy(accClient.proxyUrl)}`);
     accClient.logOn({
         accountName: account.username,
         password: account.password
     });
+    // Break a silent connect stall so the batch never hangs on one account.
+    loginTimer = setTimeout(() => {
+        console.log(`[${account.id}] ${account.username} - login timed out after ${LOGIN_PER_ACCOUNT_TIMEOUT / 1000}s, marking failed`);
+        try { accClient.logOff(); } catch (_) {}
+        settleAccount('failed', { ...account, reason: 'login timeout' });
+    }, LOGIN_PER_ACCOUNT_TIMEOUT);
 });
 
 // Note: Event handlers for all clients are already set up above in the forEach loop

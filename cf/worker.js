@@ -1175,8 +1175,8 @@ function offerFilter(url) {
         const q = url.searchParams.get('q') || '';
         const like = `%${q}%`;
         return json(await rowsOf(env.DB.prepare(
-            "SELECT f.*, a.account_name FROM friends f LEFT JOIN accounts a ON a.steam_id = f.account_steam_id WHERE (? = '' OR f.friend_name LIKE ? OR f.friend_steam_id LIKE ? OR a.account_name LIKE ?) ORDER BY f.added_at DESC LIMIT 2000")
-            .bind(q, like, like, like)));
+            "SELECT f.*, a.account_name FROM friends f LEFT JOIN accounts a ON a.steam_id = f.account_steam_id WHERE (? = '' OR f.friend_name LIKE ? OR f.friend_steam_id LIKE ? OR a.account_name LIKE ? OR f.gifted_game LIKE ?) ORDER BY f.added_at DESC LIMIT 2000")
+            .bind(q, like, like, like, like)));
     }
 
     // Licenses aggregated by package (one row per package_id, across all accounts).

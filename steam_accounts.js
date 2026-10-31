@@ -129,7 +129,7 @@ const ACCOUNTS = {
     hulitvelez:               { steamID: '76561199849621527', quickInviteLink: 'https://s.team/p/kbnt-gmck/RVHFFNWD' },
     caseysink:                { steamID: '76561199850013160', quickInviteLink: 'https://s.team/p/kbpf-gcvm/TFBBVCDP' },
     irenampottigw:            { steamID: '76561199848377807', quickInviteLink: 'https://s.team/p/kbmp-gtrw/KJVDHPVV' },
-    edieserra:                { steamID: '76561199849972328', quickInviteLink: 'https://s.team/p/kbpd-pdjm/BFKQKDVR' },
+    edieserra:                { steamID: '76561199849972328', quickInviteLink: 'https://s.team/p/kbpd-pdjm/NRQHGBWQ' },
     millahoeve:               { steamID: '76561199848858543', quickInviteLink: 'https://s.team/p/kbnc-pfpw/NMTCJRVC' },
     bullbarna:                { steamID: '76561199848413104', quickInviteLink: 'https://s.team/p/kbmp-tkqb/KGFMVBWB' },
     //20250830_steamcis_LW6TYMIOQL_159.txt
@@ -170,6 +170,12 @@ const ACCOUNTS = {
     BeatrizaCeciliatv:         { steamID: '76561198706527062', quickInviteLink: 'https://s.team/p/drkq-bqhj/TFTTTBWJ' },
     JodiehSheliani:         { steamID: '76561198708812426', quickInviteLink: 'https://s.team/p/drnt-vpmp/HFCDPWPD' },
     CleokCeceliahf:         { steamID: '76561198707233347', quickInviteLink: 'https://s.team/p/drmh-tdgf/KBQGMHGV' },
+    wearySyrup86615:         { steamID: '76561198762017232', quickInviteLink: 'https://s.team/p/dwrn-rctb/GJMQTNCG' },
+    cruelFish51136:         { steamID: '76561198761973671', quickInviteLink: 'https://s.team/p/dwrn-ckpk/PHQHPTKK' },
+    knuthknipem:         { steamID: '76561199853989210', quickInviteLink: 'https://s.team/p/kbtw-vthp/HPWCFNCB' },
+    lairybovisls:         { steamID: '76561199853233548', quickInviteLink: 'https://s.team/p/kbtg-jhmr/QPVCQBKW' },
+    rozardrame:         { steamID: '76561199853563606', quickInviteLink: 'https://s.team/p/kbtn-jvtj/TVVRCGQD' },
+    biesesarimmj:         { steamID: '76561199853806592', quickInviteLink: 'https://s.team/p/kbtt-dgbb/RWPMNHTJ' },
 
 
     //acc khach xicute
