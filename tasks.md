@@ -57,6 +57,13 @@ Last updated: 2026-11-01
        is lost every full scan *regardless* of REPLACE vs ON CONFLICT (nothing to conflict with).
        Fix: STOP the delete-all — make `saveSentGifts` delegate to `reconcileSentGifts` (delete only
        stale + ON CONFLICT upsert; also dedupes). A swap-only fix here leaves the bug live.
+  **Two window-readers** (both become correct from the WRITER fix — no reader change):
+  `cf/worker.js` `/api/gifted` (~1423, prod) AND `server.js` box `/api/gifted` (~1551-1561,
+  mirrors `mark_gifted.js --auto`). Fixing the writers makes created_at a true first-seen, so
+  both read correctly. **Same delete-all + INSERT OR REPLACE reset pattern also affects**
+  `pending_gifts`, `licenses`, `license_apps`, `game_playtime` — but none has a created_at
+  reader today, so **latent / low-priority** (fix for consistency). Only `sent_gifts` has live
+  impact. Full plan in steam-a9's scratchpad `created_at_fix_plan.md`.
   Plus a test. **store.js — steam-a9; `cf/worker.js` half — steam-47.** _Needs the rewrite to land first._
 
 - **CONSTRAINT (don't "fix"): gift-candidate name lists are inlined via `sqlLit`, not bound.**
