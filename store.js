@@ -284,49 +284,49 @@ async function saveGifts(accountSteamID, gifts) {
 
 // --- sent gifts: replace this account's snapshot ----------------------------
 
+// Upsert clause so a surviving sent gift keeps its original created_at (a plain
+// INSERT OR REPLACE resets it, breaking the /api/gifted created_at window). SET
+// lists every column EXCEPT gift_id (conflict target), account_steam_id and
+// created_at (both stable for a gift_id). Kept byte-identical with db.js and
+// cf/worker.js.
+const SENT_GIFT_ONCONFLICT = 'ON CONFLICT(gift_id) DO UPDATE SET '
+    + 'recipient_steam_id=excluded.recipient_steam_id, recipient_name=excluded.recipient_name, '
+    + 'item_name=excluded.item_name, detail=excluded.detail, sent_at=excluded.sent_at, '
+    + 'status=excluded.status, store_url=excluded.store_url, scanned_at=excluded.scanned_at, '
+    + 'updated_at=excluded.updated_at';
+
+// A full snapshot save is the same operation as a reconcile (delete the gift_ids
+// no longer present, upsert the rest), so both share one path and neither resets
+// created_at on a re-scan.
 async function saveSentGifts(accountSteamID, gifts) {
     if (USE_WORKER) return wcall('saveSentGifts', { accountSteamID, gifts });
-    if (!USE_D1) return L().saveSentGifts(accountSteamID, gifts);
-    const ts = now();
-    await d1n.d1run('DELETE FROM sent_gifts WHERE account_steam_id = ?', [accountSteamID]);
-    const cols = ['gift_id', 'account_steam_id', 'recipient_steam_id', 'recipient_name', 'item_name', 'detail', 'sent_at', 'status', 'store_url', 'scanned_at', 'created_at', 'updated_at'];
-    const rows = gifts.map((g) => [g.gift_id, accountSteamID, g.recipient_steam_id ?? null, g.recipient_name ?? null, g.item_name ?? null, g.detail ?? null, parseGiftedAt(g.sent_at), g.status ?? null, g.store_url ?? null, ts, ts, ts]);
-    const t = `(${cols.map(() => '?').join(', ')})`;
-    await Promise.all(chunk(rows, cols.length).map((c) => d1n.d1run(`INSERT OR REPLACE INTO sent_gifts (${cols.join(', ')}) VALUES ${c.map(() => t).join(', ')}`, c.flat())));
+    return reconcileSentGifts(accountSteamID, gifts);
 }
 
 // reconcile for the sent-gift sync: prune gift_ids no longer live, upsert live.
 async function reconcileSentGifts(accountSteamID, liveGifts) {
     if (USE_WORKER) return wcall('reconcileSentGifts', { accountSteamID, liveGifts });
-    if (!USE_D1) {
-        const ts = now();
-        const live = new Set(liveGifts.map((g) => g.gift_id));
-        const existing = L().db.prepare('SELECT gift_id FROM sent_gifts WHERE account_steam_id = ?').all(accountSteamID).map((r) => r.gift_id);
-        const deleted = existing.filter((id) => !live.has(id));
-        const del = L().db.prepare('DELETE FROM sent_gifts WHERE account_steam_id = ? AND gift_id = ?');
-        const up = L().db.prepare(
-            'INSERT OR REPLACE INTO sent_gifts (gift_id, account_steam_id, recipient_steam_id, recipient_name, item_name, detail, sent_at, status, store_url, scanned_at, created_at, updated_at) '
-            + 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
-        L().db.transaction(() => {
-            for (const id of deleted) del.run(accountSteamID, id);
-            for (const g of liveGifts) up.run(g.gift_id, accountSteamID, g.recipient_steam_id ?? null, g.recipient_name ?? null, g.item_name ?? null, g.detail ?? null, parseGiftedAt(g.sent_at), g.status ?? null, g.store_url ?? null, ts, ts, ts);
-        })();
-        return { kept: liveGifts.length, deleted };
-    }
+    // Local path: db.js saveSentGifts already reconciles (delete-only-stale +
+    // created_at-preserving upsert) with identical semantics.
+    if (!USE_D1) return L().saveSentGifts(accountSteamID, liveGifts);
     const ts = now();
-    const live = new Set(liveGifts.map((g) => g.gift_id));
+    // Dedupe by gift_id: a multi-row INSERT ... ON CONFLICT can't affect the same
+    // row twice in one statement (the old INSERT OR REPLACE tolerated dupes).
+    const gifts = [...new Map(liveGifts.map((g) => [g.gift_id, g])).values()];
+    const live = new Set(gifts.map((g) => g.gift_id));
     const existing = (await d1n.d1all('SELECT gift_id FROM sent_gifts WHERE account_steam_id = ?', [accountSteamID])).map((r) => r.gift_id);
     const deleted = existing.filter((id) => !live.has(id));
     // Deleted ids and live ids are disjoint, so the prune and the upsert can run
     // concurrently. Batch the deletes into IN(...) chunks and the inserts multi-row.
     const cols = ['gift_id', 'account_steam_id', 'recipient_steam_id', 'recipient_name', 'item_name', 'detail', 'sent_at', 'status', 'store_url', 'scanned_at', 'created_at', 'updated_at'];
-    const rows = liveGifts.map((g) => [g.gift_id, accountSteamID, g.recipient_steam_id ?? null, g.recipient_name ?? null, g.item_name ?? null, g.detail ?? null, parseGiftedAt(g.sent_at), g.status ?? null, g.store_url ?? null, ts, ts, ts]);
+    const rows = gifts.map((g) => [g.gift_id, accountSteamID, g.recipient_steam_id ?? null, g.recipient_name ?? null, g.item_name ?? null, g.detail ?? null, parseGiftedAt(g.sent_at), g.status ?? null, g.store_url ?? null, ts, ts, ts]);
     const t = `(${cols.map(() => '?').join(', ')})`;
+    // ON CONFLICT (not INSERT OR REPLACE) so a surviving gift keeps its created_at.
     await Promise.all([
         ...chunk(deleted, 1).map((ids) => d1n.d1run(`DELETE FROM sent_gifts WHERE account_steam_id = ? AND gift_id IN (${ids.map(() => '?').join(', ')})`, [accountSteamID, ...ids])),
-        ...chunk(rows, cols.length).map((c) => d1n.d1run(`INSERT OR REPLACE INTO sent_gifts (${cols.join(', ')}) VALUES ${c.map(() => t).join(', ')}`, c.flat())),
+        ...chunk(rows, cols.length).map((c) => d1n.d1run(`INSERT INTO sent_gifts (${cols.join(', ')}) VALUES ${c.map(() => t).join(', ')} ${SENT_GIFT_ONCONFLICT}`, c.flat())),
     ]);
-    return { kept: liveGifts.length, deleted };
+    return { kept: gifts.length, deleted };
 }
 
 // Delete specific friend rows for an account (used after remove-friends).

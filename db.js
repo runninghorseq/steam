@@ -397,7 +397,8 @@ const saveGifts = db.transaction((accountSteamID, gifts) => {
     if (mirror.active) mirror.replaceForAccount('pending_gifts', 'account_steam_id', accountSteamID, db.prepare('SELECT * FROM pending_gifts WHERE account_steam_id = ?').all(accountSteamID));
 });
 
-const deleteSentGifts = db.prepare('DELETE FROM sent_gifts WHERE account_steam_id = ?');
+const selectSentGiftIds = db.prepare('SELECT gift_id FROM sent_gifts WHERE account_steam_id = ?');
+const deleteSentGiftById = db.prepare('DELETE FROM sent_gifts WHERE account_steam_id = ? AND gift_id = ?');
 const insertSentGift = db.prepare(`
 INSERT INTO sent_gifts (gift_id, account_steam_id, recipient_steam_id, recipient_name, item_name, detail, sent_at, status, store_url, scanned_at, created_at, updated_at)
 VALUES (@gift_id, @account_steam_id, @recipient_steam_id, @recipient_name, @item_name, @detail, @sent_at, @status, @store_url, @scanned_at, @now, @now)
@@ -414,11 +415,17 @@ ON CONFLICT(gift_id) DO UPDATE SET
     updated_at = excluded.updated_at
 `);
 
-// Replace this account's sent-gift snapshot wholesale: a gift that's no longer
-// pending (recipient accepted it) drops off the page, so we delete-then-insert.
+// Reconcile this account's sent-gift snapshot to `gifts`: delete only the
+// gift_ids no longer present (recipient accepted it → drops off the page) and
+// upsert the rest. insertSentGift's ON CONFLICT leaves created_at untouched, so
+// a gift that's still pending keeps its original first-seen time. (A delete-all
+// + reinsert would reset created_at on every scan, which breaks the
+// /api/gifted created_at time-window report.) Returns { kept, deleted }.
 const saveSentGifts = db.transaction((accountSteamID, gifts) => {
-    deleteSentGifts.run(accountSteamID);
     const ts = now();
+    const live = new Set(gifts.map((g) => g.gift_id));
+    const deleted = selectSentGiftIds.all(accountSteamID).map((r) => r.gift_id).filter((id) => !live.has(id));
+    for (const id of deleted) deleteSentGiftById.run(accountSteamID, id);
     for (const g of gifts) {
         insertSentGift.run({
             gift_id: g.gift_id,
@@ -435,6 +442,7 @@ const saveSentGifts = db.transaction((accountSteamID, gifts) => {
         });
     }
     if (mirror.active) mirror.replaceForAccount('sent_gifts', 'account_steam_id', accountSteamID, db.prepare('SELECT * FROM sent_gifts WHERE account_steam_id = ?').all(accountSteamID));
+    return { kept: gifts.length, deleted };
 });
 
 const upsertToken = db.prepare(`
