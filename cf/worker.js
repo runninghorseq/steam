@@ -399,17 +399,22 @@ async function summary(env) {
 
 // Names are inlined as escaped literals (not bound) — D1 caps bound variables
 // at 100, and the exclude list alone is larger than that.
-const sqlLit = (v) => `'${String(v).replace(/'/g, "''")}'`;
+// These two build dynamic fragments from caller-supplied name lists (from the
+// gifting bot / scraped friend names). The names are bound as `?` params — never
+// interpolated — so no manual SQL escaping is in the trust path. The callers
+// splice the returned `params` into the bind array in SQL-text order (WHERE
+// fragments before the ORDER BY CASE), so the placeholders line up positionally.
+// Only loop indices / counts (trusted integers) are interpolated.
 function excludeNamesClause(alias, excludeNames) {
     const names = (excludeNames || []).map((n) => String(n).trim().toLowerCase()).filter(Boolean);
     if (!names.length) return { sql: '', params: [] };
-    return { sql: `  AND lower(${alias}.friend_name) NOT IN (${names.map(sqlLit).join(',')}) `, params: [] };
+    return { sql: `  AND lower(${alias}.friend_name) NOT IN (${names.map(() => '?').join(',')}) `, params: names };
 }
 function priorityOrderClause(alias, priorityNames) {
     const names = (priorityNames || []).map((n) => String(n).trim().toLowerCase()).filter(Boolean);
     if (!names.length) return { sql: '', params: [] };
-    const whens = names.map((n, i) => `WHEN ${sqlLit(n)} THEN ${i}`).join(' ');
-    return { sql: `CASE lower(${alias}.friend_name) ${whens} ELSE ${names.length} END, `, params: [] };
+    const whens = names.map((n, i) => `WHEN ? THEN ${i}`).join(' ');
+    return { sql: `CASE lower(${alias}.friend_name) ${whens} ELSE ${names.length} END, `, params: names };
 }
 
 // Never gift a recipient whose OWN fleet account is no longer available — a
