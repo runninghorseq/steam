@@ -29,6 +29,10 @@ module.exports = {
     max_restarts: 10,
     min_uptime: '10s',
     max_memory_restart: '500M',
+    // Give server.js's graceful shutdown room to drain in-flight requests before
+    // pm2 SIGKILLs. Must exceed SHUTDOWN_TIMEOUT_MS (default 5000ms) in server.js;
+    // pm2's own default is only 1600ms, which would cut the drain short.
+    kill_timeout: 7000,
     time: true,
   }],
 };
