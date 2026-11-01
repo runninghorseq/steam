@@ -51,6 +51,13 @@ Last updated: 2026-11-01
   updated_at=excluded.updated_at` (don't touch created_at) + a test. **store.js — steam-a9;
   `cf/worker.js` half — steam-47.** _Needs the rewrite to land first._
 
+- **CONSTRAINT (don't "fix"): gift-candidate name lists are inlined via `sqlLit`, not bound.**
+  `excludeNamesClause`/`priorityOrderClause` in `cf/worker.js` (and the twin in `gift_api.js`)
+  inline lowercased friend names as escaped literals on purpose: **D1 caps bound variables at
+  100** and the exclude list exceeds that. `sqlLit` (single-quote doubling) is injection-safe
+  for SQLite/libSQL. Do NOT convert these to bound `?` params — it breaks the D1 binding path
+  for large lists. (steam-47 tried this in `467e541`, reverted in `8ef50fd`.)
+
 ## Recently done (this burst)
 
 - `1b82fcb` — stop tracking secrets/noise (`steam_accounts.db`, `Box.bru`, `.DS_Store`) + `.gitignore` (steam-47)
@@ -66,5 +73,5 @@ Last updated: 2026-11-01
 - `web/app.js` — dashboard header **health pill**: polls `/api/health` (30s), green/amber/red dot, tooltip shows backend+account count+colo; pauses polling while the tab is hidden and re-checks on foreground (avoids needless DB COUNT queries); self-contained (no index.html/style.css change). **Uncommitted** (steam-47)
 - `README.md` — new "Health & monitoring (HTTP)" section documenting `/api/health` (box + Worker), public vs authed bodies, 200/503 semantics, and the dashboard health pill. **Uncommitted** (steam-47)
 - `docs/security-history-purge.md` — runbook for rotating + purging the leaked secrets from git history (rotation-first, git-filter-repo/BFG, force-push coordination, verification). Committed `6c992d8` (steam-47)
-- `cf/worker.js` — harden gift-candidate SQL: `excludeNamesClause`/`priorityOrderClause` now **bind** friend-name lists (`?`) instead of manual `sqlLit` escaping (removes drift footgun); no behavior change, placeholder/param parity verified. Committed `467e541` (steam-47)
+- `cf/worker.js` — ~~harden gift-candidate SQL to bind friend-name lists (`467e541`)~~ **REVERTED** (`8ef50fd`, steam-47). The `sqlLit` inlining is *intentional*: D1 caps bound variables at 100 and the exclude list exceeds that (documented above the functions). Binding would break the D1 fallback path for large lists; `sqlLit` is already injection-safe. Lesson logged under open issues.
 - `parse_gifted_at.js` + `db.js` inline copy + `cf/worker.js` `ingestGiftedAt` — `/\d/` guard so junk gift dates return null instead of a bogus 1-Jan epoch. **Uncommitted** (steam-a9 box side, steam-47 Worker side)
