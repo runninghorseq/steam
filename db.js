@@ -137,9 +137,14 @@ WHERE account_steam_id = ? AND friend_steam_id = ?
 `);
 
 // Parse the Steam-page sent_at string (e.g. "26 May") to a unix epoch.
-// Steam omits the year, so we assume the current calendar year. Returns null on parse failure.
+// Steam omits the year, so we assume the current calendar year. Returns null on
+// parse failure. Kept in sync with parse_gifted_at.js and the Worker's copy.
 function parseGiftedAt(sentAt) {
     if (!sentAt) return null;
+    // Require a day number: without a digit, V8 parses the appended year alone
+    // and defaults to 1 Jan, turning junk into a bogus date. See
+    // parse_gifted_at.js for the full note.
+    if (!/\d/.test(String(sentAt))) return null;
     const d = new Date(`${sentAt} ${new Date().getFullYear()}`);
     return Number.isFinite(d.getTime()) ? Math.floor(d.getTime() / 1000) : null;
 }
