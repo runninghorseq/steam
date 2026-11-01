@@ -231,3 +231,28 @@ CREATE TABLE IF NOT EXISTS jobs (
     lines       TEXT               -- newline-joined log
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs (created_at);
+
+-- ----------------------------------------------------------------------------
+-- password_rotation_requests: admin-requested Steam password rotations.
+--   The dashboard enqueues a row when the operator clicks "Change pass";
+--   steam_change_password.py drains pending rows (--drain-requests) and
+--   rotates each to a fresh random password (Steam has no password-change API
+--   — only that selenium flow can do it).
+--   status: pending -> processing -> done | failed.
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS password_rotation_requests (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    steam_id      TEXT,
+    account_name  TEXT NOT NULL,
+    status        TEXT NOT NULL DEFAULT 'pending',
+    requested_at  INTEGER NOT NULL,
+    processed_at  INTEGER,
+    result        TEXT,
+    source        TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_prr_status ON password_rotation_requests (status, requested_at);
+-- One open request per login: clicking twice reuses the pending/processing row
+-- rather than stacking duplicate rotations for the same account.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_prr_open_login
+    ON password_rotation_requests (account_name)
+    WHERE status IN ('pending', 'processing');

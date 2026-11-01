@@ -676,8 +676,25 @@ function tokenMatches(given) {
 // is configured. The token is accepted from ?token= (once — it's then stored in
 // an HttpOnly cookie and stripped from the URL), a dash_token cookie, an
 // X-Dashboard-Token header, or Authorization: Bearer.
+// Does this request carry a valid dashboard token? Pure (no cookie/redirect
+// side effects), so handlers can branch on auth state — e.g. /api/health
+// returns only liveness publicly but full diagnostics to an authed caller.
+function isAuthed(req, url) {
+    if (!AUTH_TOKEN) return true;
+    const q = url.searchParams.get('token');
+    if (q && tokenMatches(q)) return true;
+    const cookie = parseCookies(req).dash_token;
+    const header = req.headers['x-dashboard-token'] || (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    return tokenMatches(cookie) || tokenMatches(header);
+}
+
 function checkAuth(req, res, url) {
     if (!AUTH_TOKEN) return true;
+
+    // The liveness probe is intentionally reachable without a token so
+    // monitoring and load-balancer health checks work; the handler withholds
+    // the sensitive diagnostics (fleet size, sessions, memory) unless authed.
+    if (url.pathname === '/api/health') return true;
 
     const q = url.searchParams.get('token');
     if (q && tokenMatches(q)) {
@@ -758,6 +775,63 @@ async function handleAPI(req, res, url) {
     const method = req.method;
 
     if (method === 'GET' && p === '/api/summary') return sendJSON(res, 200, summary());
+
+    // Health/liveness probe (T012). checkAuth() lets this path through without a
+    // token so load balancers and monitors can reach it; the sensitive
+    // diagnostics (fleet size, queues, sessions, memory, host) are added only
+    // for an authenticated caller. The DB check always drives status/code, so an
+    // unhealthy node returns 503 even on the minimal unauthenticated response.
+    if (method === 'GET' && p === '/api/health') {
+        const health = { status: 'ok', uptime_seconds: Math.floor(process.uptime()) };
+        const detailed = isAuthed(req, url);
+        const checks = {};
+
+        try {
+            const row = db.prepare('SELECT COUNT(*) AS c FROM accounts').get();
+            if (detailed) checks.db = { status: 'ok', accounts: row.c };
+        } catch (e) {
+            health.status = 'degraded';
+            if (detailed) checks.db = { status: 'error', error: e.message };
+        }
+
+        if (detailed) {
+            const jobList = [...jobs.values()];
+            const lastFinished = jobList
+                .filter((j) => j.finished_at)
+                .sort((a, b) => b.finished_at - a.finished_at)[0];
+            checks.jobs = {
+                status: 'ok',
+                running: jobList.filter((j) => j.status === 'running').length,
+                queued: jobList.filter((j) => j.status === 'queued').length,
+                steam_queue_depth: steamQueue.length,
+                steam_busy: steamBusy,
+                total_in_memory: jobs.size,
+                last_finished_at: lastFinished ? lastFinished.finished_at : null,
+            };
+
+            sweepLoginSessions();
+            const sessions = [...loginSessions.values()];
+            checks.login_sessions = {
+                status: 'ok',
+                active: sessions.length,
+                need_guard: sessions.filter((s) => s.status === 'need_guard').length,
+            };
+
+            const mem = process.memoryUsage();
+            checks.memory = {
+                rss_mb: Math.round(mem.rss / 1048576),
+                heap_used_mb: Math.round(mem.heapUsed / 1048576),
+                heap_total_mb: Math.round(mem.heapTotal / 1048576),
+            };
+
+            health.checks = checks;
+            health.node_version = process.version;
+            health.platform = `${os.platform()} ${os.arch()}`;
+        }
+
+        health.timestamp = new Date().toISOString();
+        return sendJSON(res, health.status === 'ok' ? 200 : 503, health);
+    }
 
     // Per-filter record counts for the accounts page chips.
     if (method === 'GET' && p === '/api/accounts/filter-counts') {
