@@ -171,6 +171,10 @@ async function checkAuth(req, url, env) {
     // The Telegram Mini App page is public (holds no secrets): Telegram loads it in
     // a browser, and its API calls authenticate per-request via initData/SCAN_TOKEN.
     if (req.method === 'GET' && url.pathname === '/telegram.html') return null;
+    // The liveness probe is intentionally reachable without a token so load
+    // balancers and monitors can check the edge; its handler withholds the
+    // diagnostics (fleet size, backend, colo) unless the caller is authed.
+    if (url.pathname === '/api/health') return null;
     const TOKEN = env.DASHBOARD_TOKEN || '';
     if (!TOKEN) return null;
     // Two-secret mode: when DASHBOARD_PASSWORD is set, BOTH the token AND the
@@ -234,6 +238,28 @@ async function checkAuth(req, url, env) {
     if (url.pathname.startsWith('/api/')) return json({ error: 'unauthorized' }, 401);
     return new Response(loginPage(!!PW), { status: 401, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 }
+// Whether a request carries full dashboard authorization — the same accept
+// conditions as checkAuth (Access SSO, cookie pair, header pair, or query
+// token+password), as a boolean. Used by handlers like /api/health that are
+// reachable unauthenticated but reveal more to an authed caller. Deliberately
+// excludes the scoped FEED_TOKEN and public/scan paths: those grant a narrow
+// slice, not the diagnostics.
+async function isDashAuthed(req, url, env) {
+    if (await verifyAccessJwt(req, env)) return true;
+    const TOKEN = env.DASHBOARD_TOKEN || '';
+    if (!TOKEN) return true;
+    const PW = env.DASHBOARD_PASSWORD || '';
+    const q = url.searchParams;
+    const c = parseCookies(req);
+    const hdrTok = req.headers.get('x-dashboard-token') || (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    const hdrPw = req.headers.get('x-dashboard-password') || '';
+    const pwOk = (v) => !PW || tokenMatches(v, PW);
+    if (tokenMatches(c.dash_token, TOKEN) && pwOk(c.dash_pw)) return true;
+    if (tokenMatches(hdrTok, TOKEN) && pwOk(hdrPw)) return true;
+    if (tokenMatches(q.get('token'), TOKEN) && pwOk(q.get('password'))) return true;
+    return false;
+}
+
 function maybeSetCookie(req, url, env, res) {
     const TOKEN = env.DASHBOARD_TOKEN || '', PW = env.DASHBOARD_PASSWORD || '';
     const q = url.searchParams;
@@ -490,6 +516,10 @@ async function recordGame2Gift(env, account, friend_name, friend_steam_id, item_
 // Kept in sync with parse_gifted_at.js on the box.
 function ingestGiftedAt(s) {
     if (!s) return null;
+    // Steam gift dates always carry a day number; without one, V8 parses the
+    // appended year alone and defaults to 1 Jan (so junk silently became a bogus
+    // epoch). Require a digit -> null on anything with no day.
+    if (!/\d/.test(String(s))) return null;
     const d = new Date(`${s} ${new Date().getFullYear()}`);
     return Number.isFinite(d.getTime()) ? Math.floor(d.getTime() / 1000) : null;
 }
@@ -678,6 +708,33 @@ async function handleApi(req, env, url, ctx) {
     const p = url.pathname;
     const method = req.method;
     const body = async () => req.json().catch(() => ({}));
+
+    // Liveness/health probe. Exempt from checkAuth (above) so load balancers and
+    // monitors can reach the edge without a token; anonymous callers get only
+    // status + timestamp, while an authed caller also gets diagnostics (DB
+    // backend, account count, serving colo). DB connectivity drives the status
+    // and the HTTP code, so an unreachable Turso/D1 returns 503. Mirrors the
+    // box's GET /api/health (server.js) so both tiers answer the same shape.
+    if (method === 'GET' && p === '/api/health') {
+        const health = { status: 'ok' };
+        const detailed = await isDashAuthed(req, url, env);
+        const checks = {};
+        try {
+            const row = await env.DB.prepare('SELECT COUNT(*) AS c FROM accounts').first();
+            if (detailed) checks.db = { status: 'ok', accounts: Number(row.c), backend: env.TURSO_DATABASE_URL ? 'turso' : 'd1' };
+        } catch (e) {
+            health.status = 'degraded';
+            if (detailed) checks.db = { status: 'error', error: e.message };
+        }
+        if (detailed) {
+            const colo = req.cf && req.cf.colo;
+            if (colo) checks.edge = { status: 'ok', colo };
+            health.checks = checks;
+            health.runtime = 'cloudflare-workers';
+        }
+        health.timestamp = new Date().toISOString();
+        return json(health, health.status === 'ok' ? 200 : 503);
+    }
 
     // Stateless-box write/read path: the box POSTs {op, ...args}; Worker owns D1.
     if (method === 'POST' && p === '/api/ingest') {

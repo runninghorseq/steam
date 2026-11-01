@@ -1502,6 +1502,53 @@ document.querySelectorAll('nav button').forEach((b) => {
 });
 window.addEventListener('hashchange', () => selectView(viewFromHash()));
 $('#refresh').onclick = load;
+
+// --- Backend health indicator ----------------------------------------------
+// A header pill that polls GET /api/health (public liveness; richer diagnostics
+// when the dashboard token/cookie is present). Green = ok, amber = DB degraded
+// (HTTP 503), red = unreachable. The tooltip carries the detail. Clicking it
+// re-checks immediately; it also auto-refreshes every 30s.
+async function checkHealth() {
+    const dot = $('#health-dot'), label = $('#health-label'), pill = $('#health');
+    if (!dot) return;
+    // Skip while the tab is hidden: each check runs a DB COUNT server-side, so a
+    // backgrounded/forgotten dashboard shouldn't keep polling. visibilitychange
+    // (below) fires an immediate re-check when the tab is foregrounded again.
+    if (document.hidden) return;
+    const set = (color, text, title) => { dot.style.background = color; label.textContent = text; pill.title = title; };
+    try {
+        const res = await fetch('/api/health');
+        const h = await res.json().catch(() => ({}));
+        if (res.ok && h.status === 'ok') {
+            const db = h.checks?.db, bits = [];
+            if (db) bits.push(`${db.backend} · ${Number(db.accounts).toLocaleString()} accounts`);
+            if (h.checks?.edge?.colo) bits.push(`colo ${h.checks.edge.colo}`);
+            set('#16a34a', 'healthy', `Backend OK${bits.length ? ' — ' + bits.join(' · ') : ''}${h.timestamp ? '\n' + h.timestamp : ''}`);
+        } else {
+            const err = h.checks?.db?.error;
+            set('#d97706', 'degraded', `Backend degraded (HTTP ${res.status})${err ? ' — ' + err : ''}`);
+        }
+    } catch (e) {
+        set('#dc2626', 'offline', `Health check failed — ${e.message}`);
+    }
+}
+(function initHealthPill() {
+    const ref = $('#refresh');
+    if (!ref) return;
+    const pill = el('button', {
+        className: 'act', id: 'health', type: 'button',
+        style: 'margin-left:10px; display:inline-flex; align-items:center; gap:6px',
+        title: 'Backend health — checking…',
+    }, el('span', { id: 'health-dot', style: 'width:9px; height:9px; border-radius:50%; background:#9ca3af; display:inline-block' }),
+       el('span', { id: 'health-label' }, 'health'));
+    pill.onclick = checkHealth;
+    ref.parentNode.insertBefore(pill, ref); // sits just left of Refresh
+    checkHealth();
+    setInterval(checkHealth, 30000);
+    // Refresh immediately when the tab is brought back to the foreground, so a
+    // returning user sees current status rather than a stale (skipped) dot.
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) checkHealth(); });
+})();
 // Close the detail dialog via the button, Escape, or a click on the backdrop
 // (a click whose target is the <dialog> itself, i.e. outside the content box).
 // The 'close' event centralizes cleanup so every path stops the login poll.

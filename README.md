@@ -197,6 +197,43 @@ Pushes are best-effort (fire-and-forget). Treat the **pull feed as authoritative
 | `STATUS_WEBHOOK_URL` | Where to POST on each change (unset = no push, feed still works) |
 | `STATUS_WEBHOOK_TOKEN` | Bearer token sent with the webhook |
 
+### Health & monitoring (HTTP)
+
+Both tiers expose `GET /api/health` — the **Worker** (edge) and the **box**
+(`server.js`). It is deliberately reachable **without a token** so load balancers
+and uptime monitors can probe it; the handler withholds the sensitive diagnostics
+unless the caller is authenticated.
+
+**Public (no token)** — minimal liveness:
+
+```json
+{ "status": "ok", "timestamp": "2026-11-01T00:07:07.877Z" }
+```
+
+**Authenticated** (dashboard token/cookie, or `?token=`) — adds diagnostics.
+Worker:
+
+```json
+{ "status": "ok",
+  "checks": { "db":   { "status": "ok", "accounts": 7084, "backend": "turso" },
+              "edge": { "status": "ok", "colo": "SIN" } },
+  "runtime": "cloudflare-workers",
+  "timestamp": "2026-11-01T00:07:08.015Z" }
+```
+
+The box's responses also carry `uptime_seconds` (in the public body too); when
+authenticated it adds in-memory job/queue counts (`checks.jobs`), active login
+sessions (`checks.login_sessions`), process memory, and `node_version` / `platform`.
+
+**Status & HTTP code** — DB connectivity drives both. A reachable DB → `status: "ok"`
+and **200**; an unreachable DB → `status: "degraded"` and **503** (so a monitor's
+HTTP check alone catches it). The public body still returns only `status` +
+`timestamp` in the degraded case — no diagnostics leak to anonymous callers.
+
+The dashboard header shows a **health pill** that polls this endpoint every 30s
+(green = ok, amber = degraded, red = unreachable); its tooltip carries the backend,
+account count, and serving colo.
+
 ### Conventions a consumer must know
 
 | Topic | Detail |
