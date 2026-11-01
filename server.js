@@ -1607,3 +1607,27 @@ server.listen(PORT, HOST, () => {
     if (!isLoopback(HOST) && AUTH_TOKEN) console.log('  NOTE: plain HTTP — the token travels in clear; put TLS (tunnel/proxy) in front for real exposure.');
     console.log(`  ${s.accounts} accounts | ${s.friends} friends | ${s.sent_gifts} sent gifts | ${s.open_loans} open loan(s)`);
 });
+
+// --- Graceful shutdown ------------------------------------------------------
+// pm2 sends SIGINT on restart/reload and SIGTERM on stop; without a handler Node
+// exits immediately and resets any in-flight dashboard request. Instead stop
+// accepting new connections, let in-flight ones finish within a bounded window,
+// then exit cleanly. Note: a long Steam scan/login may still be cut short by
+// pm2's kill_timeout (default 1600ms) — raise `kill_timeout` in
+// ecosystem.config.js if you want the full SHUTDOWN_TIMEOUT_MS drain below.
+const SHUTDOWN_TIMEOUT_MS = Number(process.env.SHUTDOWN_TIMEOUT_MS) >= 0
+    ? Number(process.env.SHUTDOWN_TIMEOUT_MS) : 5000;
+let shuttingDown = false;
+function shutdown(signal) {
+    if (shuttingDown) return; // a second signal during drain shouldn't re-enter
+    shuttingDown = true;
+    console.log(`[shutdown] ${signal} — closing server (drain up to ${SHUTDOWN_TIMEOUT_MS}ms)`);
+    const exit = (code) => { console.log('[shutdown] exiting'); process.exit(code); };
+    // close() stops new connections and fires once existing ones have ended.
+    server.close(() => exit(0));
+    // Safety net for keep-alive/slow connections that don't drain in time.
+    const t = setTimeout(() => { console.log('[shutdown] drain timeout — forcing exit'); exit(0); }, SHUTDOWN_TIMEOUT_MS);
+    t.unref(); // don't let the timer itself keep the process alive
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
