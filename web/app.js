@@ -1109,7 +1109,7 @@ async function openDetail(steamID) {
             let r;
             try { r = await api(`/api/accounts/login/${s}`); }
             catch (e) { stopLoginPoll(); st.textContent = e.message; goBtn.disabled = false; return; }
-            if (r.status === 'need_guard') { st.textContent = `Steam Guard required (${r.guard_type}) — enter the code`; showGuard(true); guardInput.focus(); }
+            if (r.status === 'need_guard') { st.textContent = `Steam Guard required (${r.guard_type}) — enter the code`; const wasHidden = guardInput.style.display === 'none'; showGuard(true); if (wasHidden) guardInput.focus(); }
             else if (r.status === 'done') { stopLoginPoll(); showGuard(false); st.textContent = 'resolved ✓'; toast(`${a.account_name}: SteamID resolved`); if (state.view === 'accounts') load(); openDetail(r.resolved_steam_id || a.steam_id); }
             else if (r.status === 'error') { stopLoginPoll(); showGuard(false); st.textContent = `failed: ${r.reason || 'unknown'}`; goBtn.disabled = false; }
             else st.textContent = r.status === 'logging_in' ? 'logging in…' : 'starting…';
@@ -1350,7 +1350,8 @@ async function openDetail(steamID) {
         catch (err) { stopLoginPoll(); tokenStatus.textContent = err.message; fetchBtn.disabled = false; return; }
         if (st.status === 'need_guard') {
             tokenStatus.textContent = `Steam Guard required (${st.guard_type}) — enter the code`;
-            showGuard(true); guardInput.focus();
+            const wasHidden = guardInput.style.display === 'none';
+            showGuard(true); if (wasHidden) guardInput.focus();
         } else if (st.status === 'done') {
             stopLoginPoll(); showGuard(false);
             tokenStatus.textContent = 'token cached \u2713';
