@@ -47,9 +47,17 @@ Last updated: 2026-11-01
   Impact: `cf/worker.js` `GET /api/gifted` (~1423) filters `WHERE created_at >= start AND
   < end`; since created_at = last-sync time, still-pending sent gifts shift into whatever
   period the latest sync fell in → "sent" list unreliable. (friends.gifted_at side is fine.)
-  Fix: switch those upserts to `INSERT…ON CONFLICT(pk) DO UPDATE SET <fields>,
-  updated_at=excluded.updated_at` (don't touch created_at) + a test. **store.js — steam-a9;
-  `cf/worker.js` half — steam-47.** _Needs the rewrite to land first._
+  **TWO distinct reset paths (per steam-a9's draft; `created_at_fix_plan.md` in a9's scratchpad) — a plain
+  INSERT OR REPLACE→ON CONFLICT swap only HALF-fixes it:**
+    1. `reconcileSentGifts` (store.js ~299, `cf/worker.js` ~624): deletes only stale ids, then
+       INSERT OR REPLACE survivors → fix with `ON CONFLICT(gift_id) DO UPDATE` (all cols except
+       created_at). Straightforward.
+    2. `saveSentGifts` (store.js ~287, `cf/worker.js` ~616/~619) AND `saveGifts`/pending: these
+       `DELETE FROM sent_gifts WHERE account_steam_id=?` (**ALL** rows) then re-insert, so created_at
+       is lost every full scan *regardless* of REPLACE vs ON CONFLICT (nothing to conflict with).
+       Fix: STOP the delete-all — make `saveSentGifts` delegate to `reconcileSentGifts` (delete only
+       stale + ON CONFLICT upsert; also dedupes). A swap-only fix here leaves the bug live.
+  Plus a test. **store.js — steam-a9; `cf/worker.js` half — steam-47.** _Needs the rewrite to land first._
 
 - **CONSTRAINT (don't "fix"): gift-candidate name lists are inlined via `sqlLit`, not bound.**
   `excludeNamesClause`/`priorityOrderClause` in `cf/worker.js` (and the twin in `gift_api.js`)

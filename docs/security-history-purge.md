@@ -17,11 +17,15 @@ removes them from history and — more importantly — rotates them.
 | --- | --- | --- |
 | `steam_accounts.db` | Plaintext Steam account credentials (and email refresh tokens) | 7 commits |
 | `bruno/environments/Box.bru` | Dashboard/feed bearer token | 3 commits |
+| **embedded in kept `.js` source** | A hardcoded **Steam Web API key** (~11 tracked files: `single.js`, `remove_friends*.js`, `check_friend_since.js`, `reload_friends.js`, `single_friend_since.js`, `steam_owned_games.js`, `lend_account.js`, `backfill_friend_names.js`, `multi_count_friend.js`), plus a **Steam account login + password** in `single.js`'s `require.main` demo block and credential-looking strings in comments (`single.js`, `single_friend_since.js`) | `single.js` alone = 17 commits |
 
 Confirm the current scope before and after:
 
 ```bash
 git log --oneline --all -- steam_accounts.db 'bruno/environments/Box.bru'
+# Embedded-in-source secrets live inside files you KEEP, so --invert-paths
+# won't touch them — see "Step 2b". List the files that embed the API key:
+git ls-files '*.js' | xargs grep -lE "STEAM_API_KEY|[0-9A-Fa-f]{32}"
 ```
 
 ## Step 1 — Rotate the secrets (do this regardless)
@@ -39,6 +43,13 @@ git log --oneline --all -- steam_accounts.db 'bruno/environments/Box.bru'
    after enqueuing changes from the dashboard). Prioritise funded / high-value
    accounts. Email refresh tokens stored alongside them should also be re-issued
    where feasible.
+3. **Steam Web API key** (hardcoded in ~11 `.js` files). Regenerate it at
+   <https://steamcommunity.com/dev/apikey> — that **immediately invalidates the old
+   key everywhere**, which is the real fix regardless of history. Serve the new key
+   from an env var (see Step 2b), never a literal.
+4. **The account in `single.js`'s demo block** — rotate that account's password (via
+   the password-rotation pipeline) and treat any other creds spotted in comments as
+   exposed.
 
 Rotation is what actually closes the exposure. Everything below is cleanup.
 
@@ -98,6 +109,47 @@ cd steam-purge.git && git reflog expire --expire=now --all && git gc --prune=now
 git push --force --mirror origin
 ```
 
+## Step 2b — Secrets embedded in kept source files
+
+`--invert-paths` (and BFG `--delete-files`) remove whole **files**. The API key and
+the demo creds live inside `.js` files you are **keeping**, so path removal won't
+touch them. Two parts:
+
+**Fix the current source** (so the next commit is clean — do this when the commit
+freeze lifts; `single.js` + the `.js` files are owned by steam-45, who can env-ify):
+
+- Replace each `const STEAM_API_KEY = '…'` with `process.env.STEAM_API_KEY` (and add
+  it to `.dev.vars` / the Worker secret, not a literal). Fail fast if unset.
+- Delete the `require.main` demo block creds in `single.js` and the credential-looking
+  comments (`single.js`, `single_friend_since.js`).
+
+**Scrub the strings from history** — in the SAME `filter-repo` run as the path
+removals, add `--replace-text`:
+
+```bash
+# patterns.txt — ONE secret per line, literal==>replacement. This file CONTAINS the
+# secrets: keep it local, never commit it, and delete it afterward.
+#   <the-32-char-steam-api-key>==>REDACTED_STEAM_API_KEY
+#   <the-demo-account-password>==>REDACTED
+# (a bare "literal" with no ==> replaces it with ***REMOVED***)
+
+git filter-repo --invert-paths \
+  --path steam_accounts.db \
+  --path 'bruno/environments/Box.bru' \
+  --replace-text patterns.txt
+
+rm -f patterns.txt     # it holds the plaintext secrets
+```
+
+Verify the strings are gone from every commit (expect no matches):
+
+```bash
+git grep -nE "STEAM_API_KEY[[:space:]]*=[[:space:]]*['\"][0-9A-Fa-f]{20,}" $(git rev-list --all) -- '*.js' | head
+```
+
+> BFG can do the same with `--replace-text patterns.txt`, but it won't combine with
+> `--delete-files` in one pass — run the deletes, then the replace-text, then gc.
+
 ## Step 3 — After the rewrite
 
 1. **Everyone re-clones.** Old local clones still contain the secrets and the old
@@ -126,10 +178,12 @@ first, decide on the rewrite second.
 
 - [ ] **Rotate** the `Box.bru` bearer token (`wrangler secret put …`) and update `.dev.vars` + the Bruno env
 - [ ] **Rotate** exposed Steam credentials via the password-rotation pipeline (funded/high-value first); re-issue email refresh tokens where feasible
+- [ ] **Regenerate** the Steam Web API key (invalidates the old one) + rotate the `single.js` demo account
+- [ ] **Fix source**: env-ify `STEAM_API_KEY` across the ~11 `.js` files; delete demo creds + credential comments (steam-45)
 - [ ] Announce the freeze; everyone **commits + pushes or backs up** uncommitted work and **pauses** git ops
 - [ ] `git clone --mirror … steam-backup.git` (safety backup)
-- [ ] `git clone --mirror … steam-purge.git` → `git filter-repo --invert-paths --path steam_accounts.db --path 'bruno/environments/Box.bru'`
-- [ ] Verify paths gone from all refs in the mirror (`git log --oneline --all -- …` → empty)
+- [ ] `git clone --mirror … steam-purge.git` → `git filter-repo --invert-paths --path steam_accounts.db --path 'bruno/environments/Box.bru' --replace-text patterns.txt` → `rm patterns.txt`
+- [ ] Verify paths gone + secret strings gone from all refs in the mirror
 - [ ] `git push --force --mirror origin` (the **user** runs this destructive step)
 - [ ] Everyone deletes old clones and **re-clones**; rebase any open PRs
 - [ ] Fresh-clone verification: `git log --oneline --all -- steam_accounts.db 'bruno/environments/Box.bru'` → empty
