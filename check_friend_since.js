@@ -16,7 +16,7 @@
 const https = require('https');
 const ACCOUNTS = require('./steam_accounts');
 
-const API_KEY = 'REDACTED';
+const API_KEY = process.env.STEAM_API_KEY || '';
 const CONCURRENCY = 5;
 
 function httpsGetJSON(url) {

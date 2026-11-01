@@ -25,7 +25,7 @@
 
 const https = require('https');
 
-const API_KEY = 'REDACTED';
+const API_KEY = process.env.STEAM_API_KEY || '';
 
 // Optional account-name resolution. The DB is the primary source; steam_accounts.js
 // is a fallback. Both are optional — a raw SteamID64 needs neither.

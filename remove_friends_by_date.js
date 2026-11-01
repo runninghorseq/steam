@@ -39,7 +39,7 @@ if (!refreshToken) {
 const logOnOptions = { refreshToken };
 
 // Steam Web API Key - you can get one from https://steamcommunity.com/dev/apikey
-const API_KEY = 'REDACTED';
+const API_KEY = process.env.STEAM_API_KEY || '';
 
 // Date threshold: ${DATE_REMOVAL.toLocaleDateString()} 00:00:00 UTC
 DATE_REMOVAL = new Date('2025-11-28T00:00:00Z')

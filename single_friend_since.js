@@ -6,20 +6,16 @@ const client = new SteamUser({
     changelistUpdateInterval: 10000 // 10 seconds - how often to check for updates
 });
 
+// Credentials come from the environment — none are hardcoded.
 const logOnOptions = {
-    accountName: 'argotsgardyhfx',
-    password: ''
+    accountName: process.env.STEAM_TEST_USER || '',
+    password: process.env.STEAM_TEST_PASS || '',
 };
-
-// const logOnOptions = {
-//     accountName: 'lucprozz1',
-//     password: 'REDACTED'
-// };
 
 // Helper function to fetch friend list from Steam Web API
 function fetchFriendsFromAPI(steamID64, callback) {
     // Steam Web API Key - you can get one from https://steamcommunity.com/dev/apikey
-    const apiKey = 'REDACTED';
+    const apiKey = process.env.STEAM_API_KEY || '';
     const url = `https://api.steampowered.com/ISteamUser/GetFriendList/v0001/?key=${apiKey}&steamid=${steamID64}&relationship=friend`;
     
     https.get(url, (res) => {

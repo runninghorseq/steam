@@ -34,7 +34,7 @@ const { fetchCommunityPage, getUserCountry, getAccountPoints } = require('./stea
 
 const https = require('https');
 
-const API_KEY = 'REDACTED';
+const API_KEY = process.env.STEAM_API_KEY || '';
 
 const now = () => Math.floor(Date.now() / 1000);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

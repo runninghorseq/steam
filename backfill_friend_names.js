@@ -8,7 +8,7 @@
 const https = require('https');
 const { db } = require('./db');
 
-const STEAM_API_KEY = 'REDACTED';
+const STEAM_API_KEY = process.env.STEAM_API_KEY || '';
 const BATCH = 100;
 const args = process.argv.slice(2);
 const refreshAll = args.includes('--all');

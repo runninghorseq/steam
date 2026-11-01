@@ -4,7 +4,7 @@ const https = require('https');
 const store = require('./store');
 const { getUserCountry, getAccountPoints, fetchCommunityPage } = require('./steam_helpers');
 
-const STEAM_API_KEY = 'REDACTED';
+const STEAM_API_KEY = process.env.STEAM_API_KEY || '';
 
 function fetchFriendsFromAPI(steamID64) {
     return new Promise((resolve) => {
@@ -421,10 +421,19 @@ function scanAccount(account, opts = {}) {
 }
 
 module.exports = { scanAccount, parsePendingGifts, parseSentGifts };
-// REDACTED
-// Run directly: node single.js
+
+// Run directly: node single.js <username> <password>
+// (or set STEAM_TEST_USER / STEAM_TEST_PASS). No credentials are hardcoded.
 if (require.main === module) {
-    const acc = { id: 1, username: 'johnkismetawjxr', password: 'REDACTED' };
+    const acc = {
+        id: 1,
+        username: process.argv[2] || process.env.STEAM_TEST_USER,
+        password: process.argv[3] || process.env.STEAM_TEST_PASS,
+    };
+    if (!acc.username || !acc.password) {
+        console.error('usage: node single.js <username> <password>  (or STEAM_TEST_USER / STEAM_TEST_PASS)');
+        process.exit(2);
+    }
     scanAccount(acc).then((r) => {
         console.log('Result:', r);
         process.exit(r.ok ? 0 : 1);

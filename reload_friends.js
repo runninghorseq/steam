@@ -15,7 +15,7 @@ const https = require('https');
 const { db } = require('./db');
 const store = require('./store');
 
-const API_KEY = 'REDACTED';
+const API_KEY = process.env.STEAM_API_KEY || '';
 
 function httpsGetJSON(url) {
     return new Promise((resolve, reject) => {

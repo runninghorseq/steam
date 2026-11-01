@@ -8,7 +8,7 @@ const run = ['lairybovisls', 'biesesarimmj']
 
 const STEAM_IDS = run.map(name => ACCOUNTS[name] && ACCOUNTS[name].steamID).filter(Boolean);
 
-const API_KEY = 'REDACTED';
+const API_KEY = process.env.STEAM_API_KEY || '';
 
 function httpsGetJSON(url) {
     return new Promise((resolve, reject) => {

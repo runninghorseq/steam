@@ -22,7 +22,7 @@ const SteamUser = require('steam-user');
 const https = require('https');
 const store = require('./store');
 
-const API_KEY = 'REDACTED';
+const API_KEY = process.env.STEAM_API_KEY || '';
 const STEAMID64_RE = /^\d{17}$/;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

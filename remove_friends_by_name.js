@@ -23,7 +23,7 @@ const { db, getRefreshToken, saveRefreshToken, clearRefreshToken } = require('./
 //   node remove_friends_by_name.js daicaso1122 qf151033 tj152862 --dry-run
 //   node remove_friends_by_name.js daicaso1122 --file=remove_names.txt --yes
 
-const API_KEY = 'REDACTED';
+const API_KEY = process.env.STEAM_API_KEY || '';
 
 function parseArgs(argv) {
     const positional = [];
