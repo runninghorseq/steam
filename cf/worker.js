@@ -537,6 +537,28 @@ async function handleIngest(env, b) {
     // subrequest cap (each DB.batch is one subrequest; Turso has no param limit).
     const batchAll = async (stmts) => { for (let i = 0; i < stmts.length; i += 500) await DB.batch(stmts.slice(i, i + 500)); };
 
+    // Shared sent_gifts write: delete only the gifts no longer present, then upsert
+    // the live set via ON CONFLICT so created_at stays the first-seen time. Both
+    // saveSentGifts (full scan) and reconcileSentGifts use this — neither delete-all's
+    // created_at away, which previously made it the last-sync time and broke the
+    // /api/gifted "sent" window. SET list matches store.js verbatim (box/Worker parity).
+    const SENT_GIFT_UPSERT =
+        'INSERT INTO sent_gifts (gift_id, account_steam_id, recipient_steam_id, recipient_name, item_name, detail, sent_at, status, store_url, scanned_at, created_at, updated_at) '
+        + 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) '
+        + 'ON CONFLICT(gift_id) DO UPDATE SET recipient_steam_id=excluded.recipient_steam_id, recipient_name=excluded.recipient_name, '
+        + 'item_name=excluded.item_name, detail=excluded.detail, sent_at=excluded.sent_at, status=excluded.status, '
+        + 'store_url=excluded.store_url, scanned_at=excluded.scanned_at, updated_at=excluded.updated_at';
+    const reconcileSentGiftsOp = async (accountSteamID, liveGifts) => {
+        const live = new Set(liveGifts.map((g) => g.gift_id));
+        const existing = (await all('SELECT gift_id FROM sent_gifts WHERE account_steam_id = ?', accountSteamID)).map((r) => r.gift_id);
+        const deleted = existing.filter((id) => !live.has(id));
+        const stmts = [];
+        for (let i = 0; i < deleted.length; i += 500) { const c = deleted.slice(i, i + 500); stmts.push(DB.prepare(`DELETE FROM sent_gifts WHERE account_steam_id = ? AND gift_id IN (${c.map(() => '?').join(', ')})`).bind(accountSteamID, ...c)); }
+        for (const g of liveGifts) stmts.push(DB.prepare(SENT_GIFT_UPSERT).bind(g.gift_id, accountSteamID, g.recipient_steam_id ?? null, g.recipient_name ?? null, g.item_name ?? null, g.detail ?? null, ingestGiftedAt(g.sent_at), g.status ?? null, g.store_url ?? null, ts, ts, ts));
+        await batchAll(stmts);
+        return { kept: liveGifts.length, deleted };
+    };
+
     switch (b.op) {
         case 'getRefreshToken': {
             const r = await first('SELECT refresh_token FROM auth_tokens WHERE account_name = ?', b.accountName);
@@ -613,26 +635,14 @@ async function handleIngest(env, b) {
             await batchAll(stmts);
             return true;
         }
-        case 'saveSentGifts': {
-            const gifts = b.gifts || [];
-            const sSql = 'INSERT OR REPLACE INTO sent_gifts (gift_id, account_steam_id, recipient_steam_id, recipient_name, item_name, detail, sent_at, status, store_url, scanned_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)';
-            const stmts = [DB.prepare('DELETE FROM sent_gifts WHERE account_steam_id = ?').bind(b.accountSteamID)];
-            for (const g of gifts) stmts.push(DB.prepare(sSql).bind(g.gift_id, b.accountSteamID, g.recipient_steam_id ?? null, g.recipient_name ?? null, g.item_name ?? null, g.detail ?? null, ingestGiftedAt(g.sent_at), g.status ?? null, g.store_url ?? null, ts, ts, ts));
-            await batchAll(stmts);
+        case 'saveSentGifts':
+            // A full scan posts every currently-sent gift. Reconcile (delete-only-stale
+            // + ON CONFLICT upsert) instead of delete-all + reinsert, so created_at is
+            // preserved. Same op as reconcileSentGifts.
+            await reconcileSentGiftsOp(b.accountSteamID, b.gifts || []);
             return true;
-        }
-        case 'reconcileSentGifts': {
-            const liveGifts = b.liveGifts || [];
-            const live = new Set(liveGifts.map((g) => g.gift_id));
-            const existing = (await all('SELECT gift_id FROM sent_gifts WHERE account_steam_id = ?', b.accountSteamID)).map((r) => r.gift_id);
-            const deleted = existing.filter((id) => !live.has(id));
-            const sSql = 'INSERT OR REPLACE INTO sent_gifts (gift_id, account_steam_id, recipient_steam_id, recipient_name, item_name, detail, sent_at, status, store_url, scanned_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)';
-            const stmts = [];
-            for (let i = 0; i < deleted.length; i += 500) { const c = deleted.slice(i, i + 500); stmts.push(DB.prepare(`DELETE FROM sent_gifts WHERE account_steam_id = ? AND gift_id IN (${c.map(() => '?').join(', ')})`).bind(b.accountSteamID, ...c)); }
-            for (const g of liveGifts) stmts.push(DB.prepare(sSql).bind(g.gift_id, b.accountSteamID, g.recipient_steam_id ?? null, g.recipient_name ?? null, g.item_name ?? null, g.detail ?? null, ingestGiftedAt(g.sent_at), g.status ?? null, g.store_url ?? null, ts, ts, ts));
-            await batchAll(stmts);
-            return { kept: liveGifts.length, deleted };
-        }
+        case 'reconcileSentGifts':
+            return reconcileSentGiftsOp(b.accountSteamID, b.liveGifts || []);
         case 'saveGamePlaytime': {
             const games = b.games || [];
             const stmts = [DB.prepare('DELETE FROM game_playtime WHERE account_steam_id = ?').bind(b.accountSteamID)];
