@@ -17,12 +17,13 @@ removes them from history and — more importantly — rotates them.
 | --- | --- | --- |
 | `steam_accounts.db` | Plaintext Steam account credentials (and email refresh tokens) | 7 commits |
 | `bruno/environments/Box.bru` | Dashboard/feed bearer token | 3 commits |
+| `logs/*.logs` (8 tracked files) | `logs/steam_accounts.logs` is a **plaintext credential dump (~350 `user----pass` lines)**; the other 7 are operational logs. All were tracked-before-ignore (like `steam_accounts.db`) and pushed. Untracked in the working tree as of this commit; still need history removal. | in history |
 | **embedded in kept `.js` source** | A hardcoded **Steam Web API key** (~11 tracked files: `single.js`, `remove_friends*.js`, `check_friend_since.js`, `reload_friends.js`, `single_friend_since.js`, `steam_owned_games.js`, `lend_account.js`, `backfill_friend_names.js`, `multi_count_friend.js`), plus a **Steam account login + password** in `single.js`'s `require.main` demo block and credential-looking strings in comments (`single.js`, `single_friend_since.js`) | `single.js` alone = 17 commits |
 
 Confirm the current scope before and after:
 
 ```bash
-git log --oneline --all -- steam_accounts.db 'bruno/environments/Box.bru'
+git log --oneline --all -- steam_accounts.db 'bruno/environments/Box.bru' 'logs/*.logs'
 # Embedded-in-source secrets live inside files you KEEP, so --invert-paths
 # won't touch them — see "Step 2b". List the files that embed the API key:
 git ls-files '*.js' | xargs grep -lE "STEAM_API_KEY|[0-9A-Fa-f]{32}"
@@ -84,11 +85,16 @@ cd steam-purge.git
 
 git filter-repo --invert-paths \
   --path steam_accounts.db \
-  --path 'bruno/environments/Box.bru'
+  --path 'bruno/environments/Box.bru' \
+  --path-glob 'logs/*.logs'
 
 # Verify the paths are gone from ALL refs:
-git log --oneline --all -- steam_accounts.db 'bruno/environments/Box.bru'   # -> empty
+git log --oneline --all -- steam_accounts.db 'bruno/environments/Box.bru' 'logs/*.logs'   # -> empty
 ```
+
+> This removes the whole-file secrets. There are **also** secrets embedded inside
+> `.js` files you keep — run the single combined command in **Step 2b** (adds
+> `--replace-text patterns.txt`) so both are scrubbed in one pass.
 
 ### Force-push the rewritten history
 
@@ -105,6 +111,7 @@ git push --force --mirror origin
 ```bash
 bfg --delete-files steam_accounts.db steam-purge.git
 bfg --delete-files 'Box.bru'        steam-purge.git
+bfg --delete-files '*.logs'         steam-purge.git   # logs/steam_accounts.logs + the other 7
 cd steam-purge.git && git reflog expire --expire=now --all && git gc --prune=now --aggressive
 git push --force --mirror origin
 ```
@@ -136,6 +143,7 @@ removals, add `--replace-text`:
 git filter-repo --invert-paths \
   --path steam_accounts.db \
   --path 'bruno/environments/Box.bru' \
+  --path-glob 'logs/*.logs' \
   --replace-text patterns.txt
 
 rm -f patterns.txt     # it holds the plaintext secrets
@@ -161,10 +169,11 @@ git grep -nE "STEAM_API_KEY[[:space:]]*=[[:space:]]*['\"][0-9A-Fa-f]{20,}" $(git
    ```bash
    git clone git@github.com:runninghorseq/steam.git steam-verify
    cd steam-verify
-   git log --oneline --all -- steam_accounts.db 'bruno/environments/Box.bru'   # -> empty
+   git log --oneline --all -- steam_accounts.db 'bruno/environments/Box.bru' 'logs/*.logs'   # -> empty
    ```
-4. **Confirm the gitignore holds** so this can't recur (already in place as of
-   `1b82fcb`): `steam_accounts.db*`, `bruno/environments/Box.bru`, `.DS_Store`.
+4. **Confirm the gitignore holds** so this can't recur: `steam_accounts.db*`,
+   `bruno/environments/Box.bru`, `.DS_Store` (as of `1b82fcb`), and `*.logs` (the
+   `logs/*.logs` files were tracked-before-ignore and have since been `git rm --cached`).
 
 ## Why not skip the rewrite?
 
@@ -180,12 +189,13 @@ first, decide on the rewrite second.
 - [ ] **Rotate** exposed Steam credentials via the password-rotation pipeline (funded/high-value first); re-issue email refresh tokens where feasible
 - [ ] **Regenerate** the Steam Web API key (invalidates the old one) + rotate the `single.js` demo account
 - [ ] **Fix source**: env-ify `STEAM_API_KEY` across the ~11 `.js` files; delete demo creds + credential comments (steam-45)
+- [x] **Untrack** the 8 `logs/*.logs` files (`git rm --cached`, kept on disk) — stops the `logs/steam_accounts.logs` credential dump being re-committed (done this commit)
 - [ ] Announce the freeze; everyone **commits + pushes or backs up** uncommitted work and **pauses** git ops
 - [ ] `git clone --mirror … steam-backup.git` (safety backup)
-- [ ] `git clone --mirror … steam-purge.git` → `git filter-repo --invert-paths --path steam_accounts.db --path 'bruno/environments/Box.bru' --replace-text patterns.txt` → `rm patterns.txt`
+- [ ] `git clone --mirror … steam-purge.git` → `git filter-repo --invert-paths --path steam_accounts.db --path 'bruno/environments/Box.bru' --path-glob 'logs/*.logs' --replace-text patterns.txt` → `rm patterns.txt`
 - [ ] Verify paths gone + secret strings gone from all refs in the mirror
 - [ ] `git push --force --mirror origin` (the **user** runs this destructive step)
 - [ ] Everyone deletes old clones and **re-clones**; rebase any open PRs
-- [ ] Fresh-clone verification: `git log --oneline --all -- steam_accounts.db 'bruno/environments/Box.bru'` → empty
+- [ ] Fresh-clone verification: `git log --oneline --all -- steam_accounts.db 'bruno/environments/Box.bru' 'logs/*.logs'` → empty
 - [ ] Confirm `.gitignore` still covers the paths (as of `1b82fcb`)
 - [ ] If the repo was ever public/shared beyond the trusted set: ask GitHub Support to purge stale commit views
