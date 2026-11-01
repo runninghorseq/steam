@@ -130,7 +130,7 @@ When all six tick, the client logs off and the promise resolves. A master timeou
 ## Notes
 
 - `Package ID 0` ("Anonymous" — the system-default package every account gets) is filtered out of license listings.
-- The Steam Web API key in `single.js` is shared across all accounts — it only affects the public-profile friend-list lookup (used to get `friend_since`), so any valid key works.
+- The Steam Web API key (read from the `STEAM_API_KEY` env var; see `.dev.vars` / the Worker secret) is shared across all accounts — it only affects the public-profile friend-list lookup (used to get `friend_since`), so any valid key works.
 - `pending_gifts` inventory page scraping requires the account to have at least one pending gift; the page must render server-side (it does for the logged-in account's own inventory). No public-inventory privacy change needed.
 - The `wallet` event also fires for accounts with no wallet (`hasWallet=false`); the row is still saved with `wallet_balance_cents=0`.
 
