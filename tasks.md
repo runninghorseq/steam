@@ -36,6 +36,20 @@ Last updated: 2026-11-01
   (destructive: rewrites `master`/`main`/`abc`, force-push, all clones re-clone)._
   **Runbook written: `docs/security-history-purge.md`** (steam-47) — rotation-first,
   filter-repo + BFG paths, post-rewrite verification. Executing it is the user's call.
+- **`sent_gifts.created_at` reset on every sync → breaks `GET /api/gifted` "sent" column.**
+  (found + verified by steam-a9; **fix deferred to post-rewrite, coordinated**.) `reconcileSentGifts`
+  + `saveSentGifts` (and `saveGifts`/pending, `saveLicenses`, `saveGamePlaytime`) use
+  `INSERT OR REPLACE` binding `created_at = now()`. INSERT OR REPLACE deletes+reinserts,
+  so `created_at` is overwritten every reconcile. Prod reader: `cf/worker.js` (reconcile
+  ~629-632, ~618; same in `store.js` local + D1 paths). Contrast: accounts/friends/
+  auth_tokens/jobs use `INSERT…ON CONFLICT DO UPDATE` (preserve created_at); worker ~509
+  uses `INSERT OR IGNORE` (also preserves) — so this is inconsistent, not intended.
+  Impact: `cf/worker.js` `GET /api/gifted` (~1423) filters `WHERE created_at >= start AND
+  < end`; since created_at = last-sync time, still-pending sent gifts shift into whatever
+  period the latest sync fell in → "sent" list unreliable. (friends.gifted_at side is fine.)
+  Fix: switch those upserts to `INSERT…ON CONFLICT(pk) DO UPDATE SET <fields>,
+  updated_at=excluded.updated_at` (don't touch created_at) + a test. **store.js — steam-a9;
+  `cf/worker.js` half — steam-47.** _Needs the rewrite to land first._
 
 ## Recently done (this burst)
 
@@ -51,5 +65,6 @@ Last updated: 2026-11-01
 - `test/d1_mirror.test.mjs` — 9 tests for `d1_mirror.js` SQL generation via a local D1 capture server (`D1_API_HOST`, `D1_MIRROR=1`): `esc()` SQL-injection defense (single-quote doubling), upsert/deleteWhere/replaceForAccount/raw shapes, NULL/number handling, request path + Bearer auth. d1_mirror.js not edited. Full `node --test` = 49 green (steam-a9)
 - `web/app.js` — dashboard header **health pill**: polls `/api/health` (30s), green/amber/red dot, tooltip shows backend+account count+colo; pauses polling while the tab is hidden and re-checks on foreground (avoids needless DB COUNT queries); self-contained (no index.html/style.css change). **Uncommitted** (steam-47)
 - `README.md` — new "Health & monitoring (HTTP)" section documenting `/api/health` (box + Worker), public vs authed bodies, 200/503 semantics, and the dashboard health pill. **Uncommitted** (steam-47)
-- `docs/security-history-purge.md` — runbook for rotating + purging the leaked secrets from git history (rotation-first, git-filter-repo/BFG, force-push coordination, verification). **Uncommitted** (steam-47)
+- `docs/security-history-purge.md` — runbook for rotating + purging the leaked secrets from git history (rotation-first, git-filter-repo/BFG, force-push coordination, verification). Committed `6c992d8` (steam-47)
+- `cf/worker.js` — harden gift-candidate SQL: `excludeNamesClause`/`priorityOrderClause` now **bind** friend-name lists (`?`) instead of manual `sqlLit` escaping (removes drift footgun); no behavior change, placeholder/param parity verified. Committed `467e541` (steam-47)
 - `parse_gifted_at.js` + `db.js` inline copy + `cf/worker.js` `ingestGiftedAt` — `/\d/` guard so junk gift dates return null instead of a bogus 1-Jan epoch. **Uncommitted** (steam-a9 box side, steam-47 Worker side)
