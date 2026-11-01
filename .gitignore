@@ -8,6 +8,8 @@ node_modules/
 backups/
 .DS_Store
 steam_accounts.db*
+# Bruno environment holding a real bearer token (blank Local/Worker templates stay tracked)
+bruno/environments/Box.bru
 # Cloudflare
 .wrangler/
 cf/data*.sql
