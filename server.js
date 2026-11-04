@@ -226,6 +226,10 @@ function makeJob(type, meta) {
 function jobLog(job, line) {
     job.lines.push(`[${new Date().toLocaleTimeString()}] ${line}`);
     if (job.lines.length > MAX_LINES) job.lines.splice(0, job.lines.length - MAX_LINES);
+    // Echo to the box's stdout so job progress is visible live in the terminal and
+    // captured to logs/server.logs by run.sh. Without this, job lines only live in
+    // the in-memory panel (and the DB) — nothing the box operator can tail.
+    console.log(`[job ${job.id} ${job.type}] ${line}`);
     persistJob(job);
 }
 
