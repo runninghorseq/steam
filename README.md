@@ -70,6 +70,36 @@ myusername----mypassword----user@hotmail.com----76561198xxx
 
 Mixed lines in the same file are fine.
 
+### Run the dashboard (with logs)
+
+Start the box dashboard (`server.js`, loopback `:3011` by default). Use the
+launcher so the console stream is saved, not just shown:
+
+```bash
+./run.sh                 # saves + echoes output to logs/server.logs
+./run.sh --port=3012     # any server.js flag passes through
+tail -f logs/server.logs # follow the log from another shell
+```
+
+`run.sh` tees stdout/stderr to `logs/server.logs` (gitignored) while still
+printing to the terminal, and writes a timestamped `===== starting =====` marker
+on each launch so restarts are visible. Plain `node server.js` also works but its
+output lives only in the terminal scrollback and is lost on restart.
+
+Run it detached if you want it to survive the terminal closing:
+
+```bash
+nohup ./run.sh >/dev/null 2>&1 &   # output still lands in logs/server.logs
+```
+
+Two logging layers, both worth knowing:
+
+- **Console stream** — startup line, errors, `[shutdown]`. Persisted by `run.sh`
+  to `logs/server.logs`.
+- **Per-job logs** — the dashboard **Scan jobs** → `View log` panel (and
+  `GET /api/jobs/<id>`). These are **in-memory only** and reset when the box
+  restarts; `run.sh` does not persist them.
+
 ## Data captured
 
 Per account, persisted via [`db.js`](db.js):
