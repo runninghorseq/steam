@@ -24,7 +24,11 @@ function httpsGetJSON(url) {
             res.on('data', (c) => { data += c; });
             res.on('end', () => {
                 if (res.statusCode !== 200 || data.trim().startsWith('<')) {
-                    return reject(new Error(`API status ${res.statusCode}`));
+                    // 403 from api.steampowered.com means the key= param was rejected
+                    // (missing/empty/invalid/revoked) — it's key-level, not per-account.
+                    // A private friend list is 401, which the caller treats differently.
+                    const hint = res.statusCode === 403 ? ' (STEAM_API_KEY missing or invalid)' : '';
+                    return reject(new Error(`API status ${res.statusCode}${hint}`));
                 }
                 try { resolve(JSON.parse(data)); } catch (err) { reject(err); }
             });
@@ -65,6 +69,11 @@ async function fetchPersonas(steamIDs) {
 // profile makes it throw (401) before we get here, so we never prune to empty on
 // an error — an empty live list means the account genuinely has no friends.
 async function reloadFriends(steamID, { log = () => {} } = {}) {
+    // Fail fast with a clear message instead of an opaque 403 from Steam: an empty
+    // key= param is rejected key-level (every account 403s), so point at the real fix.
+    if (!API_KEY) {
+        throw new Error('STEAM_API_KEY not set — friend-list sync needs the Steam Web API key in the box env');
+    }
     const apiFriends = await fetchFriends(steamID);
     const ids = apiFriends.map((f) => f.steamid);
     const personas = await fetchPersonas(ids);
