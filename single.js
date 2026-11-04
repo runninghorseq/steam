@@ -121,6 +121,7 @@ function scanAccount(account, opts = {}) {
         const flags = { account: false, email: false, country: false, points: false, wallet: false, friends: false, licenses: false, gifts: false, levels: false };
         let steamID = null;
         let resolved = false;
+        let webSessionTimer = null; // bounds the web-session (gifts) step — see loggedOn
         // Data captured during the scan, surfaced in the success result (e.g. for a
         // synchronous single-account scan) in addition to being written to the DB.
         const scanData = { persona: null, country: null, wallet: null };
@@ -130,6 +131,7 @@ function scanAccount(account, opts = {}) {
             resolved = true;
             clearTimeout(timer);
             clearTimeout(loginTimer);
+            clearTimeout(webSessionTimer);
             try { client.logOff(); } catch (_) {}
             resolve(result);
         };
@@ -244,6 +246,24 @@ function scanAccount(account, opts = {}) {
             store.dropPendingStub(account.username).catch(() => {});
             client.setPersona(SteamUser.EPersonaState.Online);
             client.gamesPlayed([]);
+
+            // Bound the web-session (gifts) step. steam-user auto-calls webLogOn
+            // after a successful logon to get the steamcommunity cookies the gifts
+            // scrape needs; if that races a disconnect it throws internally ("Cannot
+            // log onto steamcommunity.com without first being connected") — an
+            // unhandled rejection caught by server.js, but `webSession` then never
+            // fires, so flags.gifts would stay false and the scan would hang until
+            // the full master timeout. Instead, give the session a short budget and,
+            // if it doesn't arrive, finish the scan best-effort (everything except
+            // gifts). A later re-scan retries gifts.
+            const webSessionBudget = Math.min(20000, timeout);
+            webSessionTimer = setTimeout(() => {
+                if (!flags.gifts) {
+                    log(`${tag} no web session within ${webSessionBudget}ms — skipping gifts (webLogOn/disconnect race)`);
+                    flags.gifts = true;
+                    check();
+                }
+            }, webSessionBudget);
 
             // Real registered country — NOT accountInfo's ip_country (login-IP geolocation).
             getUserCountry(client, steamID).then(async (country) => {
@@ -391,6 +411,7 @@ function scanAccount(account, opts = {}) {
 
         onSafe('webSession', async (sessionID, cookies) => {
             if (idOnly) return;
+            clearTimeout(webSessionTimer); // the session arrived — cancel the best-effort fallback
             community.setCookies(cookies);
             const url = `https://steamcommunity.com/profiles/${steamID}/inventory/`;
             const { ok, status, data, error } = await fetchCommunityPage(community, url, { log, tag });

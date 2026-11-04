@@ -44,6 +44,15 @@ const { removeAccount } = require('./remove_account');
 // handler — must never take down the long-running dashboard process. Log and
 // keep serving; pm2 stays a last resort for truly fatal states.
 process.on('unhandledRejection', (reason) => {
+    const msg = (reason && reason.message) || String(reason);
+    // steam-user calls webLogOn() internally after logon to get a steamcommunity
+    // web session; if it races a disconnect it throws this and doesn't catch its
+    // own promise. It's benign here — scanAccount bounds the web-session step and
+    // finishes best-effort — so log it as a terse one-liner, not an alarming stack.
+    if (/without first being connected to Steam network/i.test(msg)) {
+        console.warn(`[steam-user] web session skipped (login/disconnect race): ${msg}`);
+        return;
+    }
     console.error('[unhandledRejection]', (reason && reason.stack) || reason);
 });
 process.on('uncaughtException', (err) => {
