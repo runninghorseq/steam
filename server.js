@@ -1063,13 +1063,26 @@ async function handleAPI(req, res, url) {
         if (!['scan', 'wallet', 'sync', 'friends', 'playtime', 'invite'].includes(action)) {
             return sendJSON(res, 400, { error: "action must be one of: scan, wallet, sync, friends, playtime, invite" });
         }
-        const acc = { account_name: await store.accountNameBySteamID(m[1]) };
-        if (!acc || !acc.account_name) {
+        // Load the stored credentials, not just the login name: a job may need a
+        // fresh PASSWORD login when the account has no cached refresh token (e.g.
+        // right after a password change revokes it). scanAccount/updateWalletLevel
+        // prefer a cached token and fall back to account.password — which is only
+        // present if we pass it here.
+        const creds = await store.loginCredsBySteamID(m[1]);
+        if (!creds || !creds.account_name) {
             return sendJSON(res, 400, { error: 'account not found, or has no login name to run against' });
         }
         const to = Number(timeout) >= 10000 ? Number(timeout) : (action === 'sync' ? 120000 : 60000);
-        const job = makeJob(action, { total: 1, usernames: [acc.account_name] });
-        enqueueSteamJob(job, () => runSingleAccountJob(job, { username: acc.account_name, steam_id: m[1] }, action, { timeout: to, mode, inviteLimit, inviteDuration }));
+        const job = makeJob(action, { total: 1, usernames: [creds.account_name] });
+        const jobAccount = {
+            username: creds.account_name,
+            steam_id: m[1],
+            password: creds.steam_password || null,
+            email: creds.email || null,
+            email_password: creds.email_password || null,
+            shared_secret: creds.shared_secret || null,
+        };
+        enqueueSteamJob(job, () => runSingleAccountJob(job, jobAccount, action, { timeout: to, mode, inviteLimit, inviteDuration }));
         return sendJSON(res, 202, jobView(job, false));
     }
 

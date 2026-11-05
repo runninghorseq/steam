@@ -667,6 +667,11 @@ async function handleIngest(env, b) {
         }
         case 'accountBySteamID':
             return (await first('SELECT steam_id, account_name FROM accounts WHERE steam_id = ?', b.steamID)) || null;
+        case 'loginCredsBySteamID':
+            // Full login credentials so the box can do a fresh password login when it
+            // has no cached refresh token (e.g. right after a password change). The
+            // columns are plaintext in the accounts table (see schema.sql).
+            return (await first('SELECT steam_id, account_name, steam_password, email, email_password, shared_secret FROM accounts WHERE steam_id = ?', b.steamID)) || null;
         case 'accountByName':
             return (await first('SELECT steam_id, account_name FROM accounts WHERE lower(account_name) = lower(?)', b.name)) || null;
         case 'friendSteamIDs':

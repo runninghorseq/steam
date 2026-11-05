@@ -50,7 +50,7 @@ path is live.
      not used by a stateless box; treat bugs there as low-impact/dormant.
   3. **local** (neither) — delegate to `db.js` (local `better-sqlite3`), for dev + CLIs.
   Every `store.js` function is `async`; the WORKER-path op names are **1:1** with the
-  Worker's `handleIngest` switch in `cf/worker.js` (26 ops) — add an op in both places.
+  Worker's `handleIngest` switch in `cf/worker.js` (27 ops) — add an op in both places.
 
 - **`db.js`** is the local `better-sqlite3` layer (dev/CLI only). It applies
   `schema.sql` on startup and then runs idempotent `ALTER TABLE ... ADD COLUMN` guards

@@ -395,6 +395,18 @@ async function accountByName(name) {
     return d1n.d1first('SELECT steam_id, account_name FROM accounts WHERE lower(account_name) = lower(?)', [name]);
 }
 
+// Full login credentials for one account (steam password + mailbox + Guard secret),
+// so a per-account box job can do a fresh PASSWORD login when no cached refresh token
+// exists — e.g. right after a password change revokes it. Kept separate from
+// accountBySteamID (which returns only id+name on purpose) so the password only
+// travels when a login actually needs it.
+const LOGIN_CRED_COLS = 'steam_id, account_name, steam_password, email, email_password, shared_secret';
+async function loginCredsBySteamID(steamID) {
+    if (USE_WORKER) return wcall('loginCredsBySteamID', { steamID });
+    if (!USE_D1) return L().db.prepare(`SELECT ${LOGIN_CRED_COLS} FROM accounts WHERE steam_id = ?`).get(steamID) || null;
+    return d1n.d1first(`SELECT ${LOGIN_CRED_COLS} FROM accounts WHERE steam_id = ?`, [steamID]);
+}
+
 // The friend_steam_ids already recorded for an account (used to count new adds).
 async function friendSteamIDs(accountSteamID) {
     if (USE_WORKER) return wcall('friendSteamIDs', { accountSteamID });
@@ -449,7 +461,7 @@ module.exports = {
     getRefreshToken, saveRefreshToken, clearRefreshToken,
     saveAccount, saveFriends, saveLicenses, saveGifts, saveSentGifts, saveGamePlaytime, reconcileSentGifts,
     addAccountStub, dropPendingStub, accountNames, tokenAccountNames, accountsWithSentGifts,
-    accountNameBySteamID, accountBySteamID, accountByName, removeFriendRows,
+    accountNameBySteamID, accountBySteamID, accountByName, loginCredsBySteamID, removeFriendRows,
     walletRefreshSelection, friendsRefreshSelection, friendSteamIDs, giftedFriends, mailTokenAccounts, saveEmailRefreshToken, saveJob,
     parseGiftedAt,
 };
