@@ -1248,7 +1248,20 @@ def _d1(sql, remote):
            "--remote" if remote else "--local", "--json", "--command", sql]
     r = subprocess.run(cmd, cwd=TWITCH_DIR, capture_output=True, text=True)
     if r.returncode != 0:
-        raise RuntimeError(f"wrangler d1 failed: {(r.stderr or '').strip()[:300]}")
+        detail = (r.stderr or "").strip()
+        # With --json, wrangler writes the *actionable* error (e.g. "set
+        # CLOUDFLARE_API_TOKEN ...") to stdout as JSON, while stderr only carries
+        # the terse status line. Surface the stdout text too, so the caller sees
+        # what to actually do instead of a bare "400 Bad Request".
+        try:
+            j = json.loads(r.stdout)
+            node = j[0] if isinstance(j, list) and j else j
+            txt = (node.get("error") or {}).get("text") if isinstance(node, dict) else None
+            if txt:
+                detail = f"{detail} | {txt}".strip(" |")
+        except Exception:
+            pass
+        raise RuntimeError(f"wrangler d1 failed: {detail[:500]}")
     try:
         data = json.loads(r.stdout)
     except Exception:
