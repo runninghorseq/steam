@@ -3337,7 +3337,15 @@ def main():
         # Source accounts from the twitch rental D1 instead of a file.
         enc_key = _load_enc_key()
         if not enc_key:
-            print("ACCOUNT_ENC_KEY not found (set env or twitch/.dev.vars).")
+            checked = os.path.join(TWITCH_DIR, ".dev.vars")
+            print(
+                "ACCOUNT_ENC_KEY not found. Set it in the environment "
+                "(ACCOUNT_ENC_KEY=... python3 ...), or add a line "
+                f"'ACCOUNT_ENC_KEY=...' to {checked}.\n"
+                "If that path is the wrong repo, point TWITCH_DIR at the twitch "
+                "project that holds the key (TWITCH_DIR=/path/to/twitch python3 ...). "
+                "It must match the key the Worker used to encrypt the stored credentials."
+            )
             sys.exit(1)
         result_file = os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "rental_rotate_results.txt")
