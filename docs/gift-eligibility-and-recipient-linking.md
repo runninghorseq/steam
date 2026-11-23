@@ -118,6 +118,19 @@ empty result becomes `NULL`.
 A sent-gift re-sync MUST NOT clear a `recipient_steam_id` that is already set: the upsert
 keeps the existing value when the incoming row has none (`COALESCE`).
 
+### FR-9 — Country update on re-upload of an existing account
+When an account that **already exists** is re-uploaded (add-only or a normal, non-forced
+scan upload), the system MUST still apply the upload line's **country** to that account and
+mirror it onto the account's friend rows (FR-6), **without touching any other stored field
+and without rescanning**. The response MUST list the accounts whose country was updated
+(`country_updated`), and a job upload MUST log that count.
+
+> This is the deliberate **operator workflow** for setting/correcting an account's country
+> (which drives giftability). It is distinct from defect **D-2**: here the operator
+> explicitly supplies a country for a named account; D-2 is an *unintended* overwrite of a
+> verified country by an **id-only scan**. Keep the two paths separate when fixing D-2 —
+> the re-upload override must remain.
+
 ## 6. Business rules — sender eligibility matrix
 
 | Sender country | Sender wallet | Eligible to gift? |
@@ -146,6 +159,10 @@ Recipient rule (always applied on top): recipient friend country must be `NULL` 
 - **AC-8** A re-sync of sent gifts does not blank an already-linked recipient.
 - **AC-9** `GET` candidate selection in **production** (the Worker) and the local dev path
   (`gift_api.js`) return the **same** eligibility results for identical data.
+- **AC-10** Re-uploading an existing account's line that carries a country updates that
+  account's country and its friends' country, leaves every other field intact, lists the
+  account in `country_updated`, and does **not** enqueue a rescan; a line with no country
+  is a country no-op.
 
 ## 8. Edge cases, risks & known defects
 
@@ -212,4 +229,19 @@ Recipient rule (always applied on top): recipient friend country must be `NULL` 
 | FR-6 | `FRIEND_COUNTRY_SQL` (identical in `cf/worker.js`, `store.js`, `db.js`) |
 | FR-7 | `cf/worker.js` `saveAccount`/`addAccountStub` country normalise |
 | FR-8 | `SENT_GIFT_UPSERT` `COALESCE(excluded.recipient_steam_id, …)` |
+| FR-9 | `server.js` `/api/scan` existing-account country update (`country_updated`) |
 | AC-9 / D-1 | parity between `gift_api.js` and `cf/worker.js` |
+
+---
+
+### Appendix — unrelated changes in the same working tree (NOT part of this feature)
+
+The same uncommitted diff also carries three items that are **out of scope** here and
+should be reviewed/committed separately:
+
+- **`multi_friend.js` — new `MODE = 'none'`**: log each account in to claim free licenses
+  and count friends, performing no invite-link redeem/create. A small CLI convenience.
+- **`scripts/steam_change_password.py` — proxy bypass for loopback**: routes requests to
+  `localhost`/`127.0.0.1` dashboards around the OS system proxy (which otherwise answered
+  `502` for a local `wrangler dev`). A bug fix.
+- **`steam_accounts.js` — +10 account entries** (steamID + quick-invite link): data only.
