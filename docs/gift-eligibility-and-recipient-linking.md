@@ -95,9 +95,14 @@ friends). If unresolved, the row is stored name-only and handed to FR-5.
 ### FR-5 — Managed-account recipient linking
 Any `sent_gifts` row with a `recipient_name` but no `recipient_steam_id` MUST be linked to
 the managed account whose **persona, login, or email local-part** equals that name —
-**only when exactly one** managed account matches. `pending:` stubs are excluded. Linking
-runs after any write that can create an unlinked gift or a newly-matchable account, and on
-demand via `POST /api/gifts/sent/link`.
+**only when exactly one** managed account matches **and that account is a friend of the
+gifting account** (a `friends` row for `sent_gifts.account_steam_id`). `pending:` stubs are
+excluded. Linking runs after any write that can create an unlinked gift or a newly-matchable
+account, and on demand via `POST /api/gifts/sent/link`.
+
+> **Decision (2026-11-23):** the gifter-friend anchor was added to this rule so a gift is
+> never attributed to an unrelated managed account that merely shares a display name
+> (risk R-1). **Implementation pending — see D-3.**
 
 ### FR-6 — Country mirroring onto friends
 When an account's country is saved, the system MUST copy that country onto `friends` rows
@@ -157,26 +162,39 @@ Recipient rule (always applied on top): recipient friend country must be `NULL` 
   that overwrite a previously **verified** (Steam-registered) country, which then changes
   giftability (`single.js`). Original code deliberately did *not* persist country on an
   id-only scan.
-- **R-1 — recipient linking by name is collision-prone (FR-5).** If the true recipient is
-  an external user who merely shares a display name with exactly one managed account, the
-  gift is attributed to the **wrong** managed account. There is no check that the name
-  actually belongs to the recipient.
+- **R-1 — recipient linking by name is collision-prone (FR-5).** ✅ **Decided
+  (2026-11-23):** mitigated by adding the gifter-friend anchor to FR-5 — a name-only gift
+  links only to a managed account the gifter actually has as a friend. Residual collision
+  (two of the gifter's own friends share a name) is accepted. **Implementation pending — D-3.**
 - **R-2 — country mirror bleeds across name collisions (FR-6).** A common persona / login
   (e.g. `alex`) mirrors one account's country onto **every** friend row with that name,
-  across all accounts — which then feeds the recipient-region gate.
+  across all accounts — which then feeds the recipient-region gate. **Open** — not covered
+  by the FR-5 anchor (country mirror has no gifter to anchor to); product owner to accept or
+  request a steam_id-only mirror.
+- **D-3 — FR-5 anchor not yet implemented.** `linkSentGiftRecipients` /
+  `RECIPIENT_MATCH` (`cf/worker.js`) currently match on name alone with no join to the
+  gifter's `friends`. The FR-5 decision requires adding that anchor; until then R-1 stands.
 - **Minor — case-sensitive resolve.** `resolveRecipientSteamId` matches `friend_name`
   case-sensitively while the rest of the matching uses `lower()`, so casing drift skips the
   precise resolution and falls back to R-1's path.
 
-## 9. Open questions (need product decision)
+## 9. Decisions (product owner, 2026-11-23)
 
-1. **VN + unknown wallet:** block (current behaviour) or allow? The matrix treats unknown
-   wallet as blocked — confirm that's intended.
-2. **Name-match ambiguity (R-1/R-2):** is "exactly one managed account by name" an
-   acceptable link rule, or must linking require a SteamID / an additional anchor
-   (e.g. the gift must be to a friend the gifter actually has)?
-3. **Recipient pin:** the explicit-country pin changed from recipient to sender (FR-2) —
-   confirm no caller relied on pinning the recipient's country.
+1. **VN + unknown wallet → BLOCK.** ✅ A VN account is eligible only when its wallet is
+   known and not VND; unknown wallet stays ineligible until scanned. Matches current
+   behaviour — no code change (FR-1, matrix).
+2. **Name-only linking → ANCHOR to the gifter's friends.** ✅ Link only to a managed
+   account that is also a friend of the gifting account (FR-5 updated). Mitigates R-1.
+   **Requires implementation — D-3.**
+3. **Country pin → SENDER (`a.country`).** ✅ Confirmed; the old recipient (`f.country`)
+   pin was the bug. The dashboard's country box already filters sender accounts, and the
+   bot selects senders, so no caller relied on recipient-pin (FR-2). No change needed.
+
+### Resulting dev backlog
+- **D-1** (blocker): add the VND exception to `cf/worker.js` candidate queries (prod parity).
+- **D-2**: stop the id-only scan from clobbering a verified country (`single.js`).
+- **D-3**: implement the FR-5 gifter-friend anchor in `linkSentGiftRecipients`.
+- **R-2** (still open): decide whether the country mirror should drop its name match.
 
 ## 10. Out of scope
 
