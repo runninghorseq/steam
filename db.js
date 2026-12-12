@@ -288,14 +288,22 @@ ON CONFLICT(steam_id) DO UPDATE SET
     country = COALESCE(excluded.country, accounts.country),
     updated_at = excluded.updated_at
 `);
-// Mirror an account's country onto every friends row that points at this SteamID
-// (the account is someone else's friend too). `!= @country` skips no-op writes.
-const syncFriendCountryStmt = db.prepare(
-    'UPDATE friends SET country = @country, updated_at = @now WHERE friend_steam_id = @steam_id AND (country IS NULL OR country != @country)'
-);
+// Mirror an account's country onto the friends rows that ARE this account: rows whose
+// friend_steam_id is its SteamID, OR whose friend_name equals (lowercase compare) its
+// login, persona, or email local-part (before '@'). The name match reaches accounts
+// uploaded without a SteamID (pending:<login> stubs) and friend rows whose steam_id
+// was never loaded. `!= country` skips rows already at that country (no churn).
+// Must stay identical in cf/worker.js, store.js and db.js.
+// Binds: country, now, country, steam_id, steam_id, steam_id, steam_id.
+const FRIEND_COUNTRY_SQL = 'UPDATE friends SET country = ?, updated_at = ? '
+    + 'WHERE (country IS NULL OR country != ?) AND (friend_steam_id = ? OR lower(friend_name) IN ('
+    + 'SELECT lower(account_name) FROM accounts WHERE steam_id = ? AND account_name IS NOT NULL '
+    + 'UNION SELECT lower(persona) FROM accounts WHERE steam_id = ? AND persona IS NOT NULL '
+    + "UNION SELECT lower(substr(email, 1, instr(email, '@') - 1)) FROM accounts WHERE steam_id = ? AND instr(email, '@') > 1))";
+const syncFriendCountryStmt = db.prepare(FRIEND_COUNTRY_SQL);
 function syncFriendCountry(steam_id, country, ts) {
-    if (!country || String(steam_id).startsWith('pending:')) return 0;
-    return syncFriendCountryStmt.run({ country, now: ts ?? now(), steam_id }).changes;
+    if (!country) return 0;
+    return syncFriendCountryStmt.run(country, ts ?? now(), country, steam_id, steam_id, steam_id, steam_id).changes;
 }
 
 function addAccountStub({ steam_id, account_name, email, source, shared_secret, steam_password, email_password, country }) {
@@ -404,7 +412,7 @@ INSERT INTO sent_gifts (gift_id, account_steam_id, recipient_steam_id, recipient
 VALUES (@gift_id, @account_steam_id, @recipient_steam_id, @recipient_name, @item_name, @detail, @sent_at, @status, @store_url, @scanned_at, @now, @now)
 ON CONFLICT(gift_id) DO UPDATE SET
     account_steam_id = excluded.account_steam_id,
-    recipient_steam_id = excluded.recipient_steam_id,
+    recipient_steam_id = COALESCE(excluded.recipient_steam_id, sent_gifts.recipient_steam_id),
     recipient_name = excluded.recipient_name,
     item_name = excluded.item_name,
     detail = excluded.detail,

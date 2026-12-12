@@ -2958,9 +2958,23 @@ def _dashboard_req(method, path, base, token, password, payload=None, timeout=30
         req.add_header("x-dashboard-password", password)
     if data is not None:
         req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with _opener_for(url).open(req, timeout=timeout) as r:
         raw = r.read().decode("utf-8", "replace")
     return json.loads(raw) if raw.strip() else {}
+
+
+# A local `wrangler dev` dashboard must never go through the OS proxy: urllib picks up
+# the macOS system proxy (e.g. 127.0.0.1:8080) even for localhost, and the proxy then
+# answers 502 Bad Gateway instead of reaching the Worker.
+_DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+
+
+def _opener_for(url):
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    if host in _LOOPBACK_HOSTS or host.endswith(".localhost"):
+        return _DIRECT_OPENER
+    return urllib.request.build_opener()
 
 
 def fetch_rotation_requests(base, token, password, limit=100):

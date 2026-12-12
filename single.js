@@ -218,12 +218,12 @@ function scanAccount(account, opts = {}) {
             // wallet, friends, licenses, gifts, or the community-page fetch.
             // Credentials carried by the upload line — persisted on every scan so a
             // scanned account keeps its steam/email passwords (and mailbox email).
-            // NOTE: the upload line's country is deliberately NOT persisted here. A
-            // full scan writes the real registered country via getUserCountry below
-            // (and add-only stores the line value), so passing it on an id-only scan
-            // would let an unverified value overwrite a previously verified country
-            // (the upsert's COALESCE lets any non-null value win). add-only + full
-            // scan still capture + mirror country to friends rows.
+            // Country: the upload line's value (e.g. "...|UA") is applied on every
+            // path so a re-upload behaves like the first one. An id-only scan never
+            // asks Steam, so it saves the line value; a full scan prefers Steam's
+            // registered country (getUserCountry below) and falls back to the line
+            // value only when Steam returns none. saveAccount mirrors the result
+            // onto the friends rows (steam_id / lowercase name match).
             const lineCreds = {
                 account_name: account.username,
                 source: account.source ?? null,
@@ -233,7 +233,7 @@ function scanAccount(account, opts = {}) {
             };
 
             if (idOnly) {
-                store.saveAccount({ steam_id: steamID, ...lineCreds })
+                store.saveAccount({ steam_id: steamID, ...lineCreds, ...(account.country ? { country: account.country } : {}) })
                     .then(() => store.dropPendingStub(account.username)) // replace any pending:<username> placeholder
                     .then(() => { log(`${tag} steamID saved`); finish({ ok: true, account, steam_id: steamID }); })
                     .catch((e) => finish({ ok: false, reason: e.message, account }));
@@ -266,13 +266,22 @@ function scanAccount(account, opts = {}) {
             }, webSessionBudget);
 
             // Real registered country — NOT accountInfo's ip_country (login-IP geolocation).
-            getUserCountry(client, steamID).then(async (country) => {
+            getUserCountry(client, steamID).then(async (steamCountry) => {
+                const country = steamCountry || account.country || null;
                 await store.saveAccount({ steam_id: steamID, country });
                 scanData.country = country ?? null;
                 log(`${tag} country: ${country ?? '(none)'}`);
                 flags.country = true;
                 check();
-            }).catch((e) => { log(`${tag} country step failed: ${e.message || e}`); flags.country = true; check(); });
+            }).catch(async (e) => {
+                log(`${tag} country step failed: ${e.message || e}`);
+                if (account.country) {
+                    await store.saveAccount({ steam_id: steamID, country: account.country }).catch(() => {});
+                    scanData.country = account.country;
+                    log(`${tag} country: ${account.country} (from upload line)`);
+                }
+                flags.country = true; check();
+            });
 
             getAccountPoints(client, steamID).then(async (points) => {
                 await store.saveAccount({ steam_id: steamID, steam_points: points });

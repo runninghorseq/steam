@@ -75,9 +75,9 @@ function readProcessedRawLines(fileName) {
 }
 
 // Parse all accounts
-// FILE_NAME = 'steam_accounts.txt'
+// FILE_NAME = 'run.txt'
 // FILE_NAME = 'add_game_accounts.txt'
-FILE_NAME = '/Users/lequangha/Library/Mobile Documents/com~apple~CloudDocs/fungaming/acc_new_steam/20260907_2572_irgaVWIuQr.txtresult.txt'
+FILE_NAME = '/Users/lequangha/Library/Mobile Documents/com~apple~CloudDocs/fungaming/acc_new_steam/20261015_23-09 full.txt.nomail.txtresult.txt'
 const allAccounts = parseSteamAccounts(FILE_NAME);
 console.log(`Loaded ${allAccounts.length} accounts from file`);
 
@@ -90,29 +90,21 @@ const lookupAccount = (id) => ACCOUNTS[id] || ACCOUNTS_BY_LOWER.get(String(id).t
 
 // Which steamIDs to add — each entry resolves to one invite link via QUICK_INVITE_LINKS
 // const run = []
-const run = ['cruelFish51136', 'knuthknipem']
-// const run = ['rozardrame', 'biesesarimmj']
+// const run = ['LuckirsamKiranan', 'bullbarna']
+// const run = ['woithsuhardy', 'urcialunana']
 
-
+// const run = ['fondShads55737', 'LucalgRobanaj']
+// const run = ['mereEggs36435', 'bullbarna']
+// const run = ['safarillumf', 'dirigappiaa' ]
+// const run = ['rozardrame',]
+// const run = ['brocabaherpg', 'zennireviev']
+const run = [  'obsidianvortexsxkjo']
 // const run = ['sna09699', 'Di6Fa8Ih0Mj2']
-// const run = ['', ]
-//
-// const run = ['ChandramLolahh', 'LaurelkJohnniehl', 'BeatrizaCeciliatv']
-// const run = ['JodiehSheliani', 'CleokCeceliahf', 'EltonaElsambenq']
 
-
-// const run = ['quilloasisludef', 'torrentleonardzcidb', 'ultranovathompsonxftuc'];
-
-
-// const run = ['forssmelsoey','tepozreams','tichvan1742000', 'duaneunger'];
-
-
-
-// run=  ['allisonxylonbnegk', 'lilahxandrapwpfg', 'quilloasisludef']
-// run=  ['elianagallagherdivoc', 'luxorzenithwxqvy', 'josielola3']
-// Mode: 'redeem' to redeem invite links from `run`, 'create' to create new quick invite links
+// Mode: 'redeem' to redeem invite links from `run`, 'create' to create new quick invite links,
+// 'none' to just log in and run (free licenses + friend count), no invite links
+// const MODE = 'none';
 const MODE = 'redeem';
-// const MODE = 'redeem';
 
 // Time to keep clients alive after the last login (for redemptions + their retries
 // to finish before logoff) and again before the process exits. Bumped from 20s so a
@@ -308,7 +300,7 @@ clients.forEach((accClient, index) => {
         // }
 
         // Auto add games to library
-        const gameIds = [730, 440, 238960, 613100, 1590840, 599140, 3027490, 3393110];
+        const gameIds = [730, 440, 238960, 613100, 1590840, 599140, 3027490, 3393110, 4262460, 2694490];
         accClient.requestFreeLicense(gameIds, function(err, grantedApps, grantedPackages) {
             if (!err) {
                 console.log(`[${account.id}] Games added to library:`, grantedApps);
@@ -374,6 +366,8 @@ clients.forEach((accClient, index) => {
                     setTimeout(() => redeem(link, i), delay);
                 });
             }
+        } else if (MODE === 'none') {
+            // Just log in (free licenses above + friend list count below); no invite work.
         } else {
             console.log(`[${account.id}] Unknown MODE: ${MODE}`);
         }

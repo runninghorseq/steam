@@ -119,14 +119,23 @@ async function saveAccount(partial) {
          p.source ?? null, p.steam_password ?? null, p.email_password ?? null, ts, ts, ts]);
     // The account is someone else's friend too — mirror its country onto every
     // friends row that points at this SteamID so the gift filters see it.
-    if (p.country && !String(p.steam_id).startsWith('pending:')) {
-        await d1n.d1run(FRIEND_COUNTRY_SQL, [p.country, ts, p.steam_id, p.country]);
+    if (p.country) {
+        await d1n.d1run(FRIEND_COUNTRY_SQL, [p.country, ts, p.country, p.steam_id, p.steam_id, p.steam_id, p.steam_id]);
     }
 }
 
-// UPDATE friends.country for every row whose friend_steam_id is this account.
-// The `!= ?` guard skips rows already at that country so we don't churn writes.
-const FRIEND_COUNTRY_SQL = 'UPDATE friends SET country = ?, updated_at = ? WHERE friend_steam_id = ? AND (country IS NULL OR country != ?)';
+// Mirror an account's country onto the friends rows that ARE this account: rows whose
+// friend_steam_id is its SteamID, OR whose friend_name equals (lowercase compare) its
+// login, persona, or email local-part (before '@'). The name match reaches accounts
+// uploaded without a SteamID (pending:<login> stubs) and friend rows whose steam_id
+// was never loaded. `!= country` skips rows already at that country (no churn).
+// Must stay identical in cf/worker.js, store.js and db.js.
+// Binds: country, now, country, steam_id, steam_id, steam_id, steam_id.
+const FRIEND_COUNTRY_SQL = 'UPDATE friends SET country = ?, updated_at = ? '
+    + 'WHERE (country IS NULL OR country != ?) AND (friend_steam_id = ? OR lower(friend_name) IN ('
+    + 'SELECT lower(account_name) FROM accounts WHERE steam_id = ? AND account_name IS NOT NULL '
+    + 'UNION SELECT lower(persona) FROM accounts WHERE steam_id = ? AND persona IS NOT NULL '
+    + "UNION SELECT lower(substr(email, 1, instr(email, '@') - 1)) FROM accounts WHERE steam_id = ? AND instr(email, '@') > 1))";
 
 // Country codes are compared case-sensitively against 'VN' in the gift filters, so
 // store them trimmed + uppercase. A stray lowercase "vn" would otherwise be mirrored
@@ -159,8 +168,8 @@ async function addAccountStub(partial) {
         + '  country = COALESCE(excluded.country, accounts.country),'
         + '  updated_at = excluded.updated_at',
         [partial.steam_id, partial.account_name ?? null, partial.email ?? null, partial.source ?? null, partial.shared_secret ?? null, partial.steam_password ?? null, partial.email_password ?? null, partial.country ?? null, ts, ts]);
-    if (partial.country && !String(partial.steam_id).startsWith('pending:')) {
-        await d1n.d1run(FRIEND_COUNTRY_SQL, [partial.country, ts, partial.steam_id, partial.country]);
+    if (partial.country) {
+        await d1n.d1run(FRIEND_COUNTRY_SQL, [partial.country, ts, partial.country, partial.steam_id, partial.steam_id, partial.steam_id, partial.steam_id]);
     }
 }
 
@@ -290,7 +299,7 @@ async function saveGifts(accountSteamID, gifts) {
 // created_at (both stable for a gift_id). Kept byte-identical with db.js and
 // cf/worker.js.
 const SENT_GIFT_ONCONFLICT = 'ON CONFLICT(gift_id) DO UPDATE SET '
-    + 'recipient_steam_id=excluded.recipient_steam_id, recipient_name=excluded.recipient_name, '
+    + 'recipient_steam_id=COALESCE(excluded.recipient_steam_id, sent_gifts.recipient_steam_id), recipient_name=excluded.recipient_name, '
     + 'item_name=excluded.item_name, detail=excluded.detail, sent_at=excluded.sent_at, '
     + 'status=excluded.status, store_url=excluded.store_url, scanned_at=excluded.scanned_at, '
     + 'updated_at=excluded.updated_at';

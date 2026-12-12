@@ -1,10 +1,15 @@
 const https = require('https');
 
+// Load .env so STEAM_API_KEY is picked up when this CLI is run standalone (the box
+// loads .env too; dotenv never overrides an already-set env var). Without this the
+// GetFriendList calls go out with an empty key= and Steam answers 403.
+require('dotenv').config({ path: require('path').join(__dirname, '.env'), quiet: true });
+
 const ACCOUNTS = require('./steam_accounts');
 
 // const run = Object.keys(ACCOUNTS);
 
-const run = ['lairybovisls', 'biesesarimmj']
+const run = ['jennyhavenetmgu', 'willaglenda']
 
 const STEAM_IDS = run.map(name => ACCOUNTS[name] && ACCOUNTS[name].steamID).filter(Boolean);
 
