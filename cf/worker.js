@@ -426,12 +426,17 @@ async function getOldestFriendNames(env, { account, limit, gameName, game, exclu
     const exN = excludeNamesClause('f', excludeNames);
     const prio = priorityOrderClause('f', priorityNames);
     const params = [account];
-    // country: pin to one country when given (its bound param sits right after
-    // `account`, matching where the clause appears in the WHERE below); else the
-    // default "anything but VN".
+    // Gate on the ACCOUNT's (sender's) country: pin to one country when given
+    // (its bound param sits right after `account`, matching where the clause
+    // appears in the WHERE below); else the default "account is anything but VN
+    // — but a VN account whose wallet is NOT in VND can still gift cross-region".
+    // Keep byte-identical with gift_api.js getOldestFriendNames (parity: AC-9).
+    // The RECIPIENT (friend) country is gated separately below.
     const countryClause = country
-        ? '  AND upper(f.country) = upper(?) '
-        : "  AND (f.country IS NULL OR f.country != 'VN') ";
+        ? '  AND upper(a.country) = upper(?) '
+        : "  AND (a.country IS NULL OR a.country != 'VN' "
+          + "       OR (a.wallet_currency IS NOT NULL "
+          + "           AND upper(a.wallet_currency) != 'VND')) ";
     if (country) params.push(country);
     let giftedClause;
     if (game.exclude_if_any_gifted) {
@@ -441,15 +446,16 @@ async function getOldestFriendNames(env, { account, limit, gameName, game, exclu
         params.push(gameName);
     }
     let anySentClause = '';
-    if (game.exclude_if_any_sent_gift) anySentClause = '  AND NOT EXISTS (    SELECT 1 FROM sent_gifts sg     WHERE (sg.recipient_steam_id = f.friend_steam_id            OR lower(sg.recipient_name) = lower(f.friend_name))  ) ';
+    if (game.exclude_if_any_sent_gift) anySentClause = "  AND NOT EXISTS (    SELECT 1 FROM sent_gifts sg     WHERE (sg.recipient_steam_id = f.friend_steam_id            OR lower(sg.recipient_name) = lower(f.friend_name))       AND (sg.status IS NULL OR sg.status != 'refunded')  ) ";
     const excludeSentItems = game.exclude_if_sent_items || [];
     let sentItemsClause = '';
-    for (let i = 0; i < excludeSentItems.length; i++) sentItemsClause += '  AND NOT EXISTS (    SELECT 1 FROM sent_gifts sgi     WHERE sgi.item_name = ?       AND (sgi.recipient_steam_id = f.friend_steam_id            OR lower(sgi.recipient_name) = lower(f.friend_name))  ) ';
+    for (let i = 0; i < excludeSentItems.length; i++) sentItemsClause += "  AND NOT EXISTS (    SELECT 1 FROM sent_gifts sgi     WHERE sgi.item_name = ?       AND (sgi.recipient_steam_id = f.friend_steam_id            OR lower(sgi.recipient_name) = lower(f.friend_name))       AND (sgi.status IS NULL OR sgi.status != 'refunded')  ) ";
     params.push(...excludeSentItems, ...exN.params, ...prio.params, limit);
     const rows = await rowsOf(env.DB.prepare(
         'SELECT f.friend_name FROM accounts a JOIN friends f ON f.account_steam_id = a.steam_id WHERE a.account_name = ? '
         + "  AND f.added_at IS NOT NULL AND f.added_at > 0   AND f.gifted_at IS NULL "
         + countryClause
+        + "  AND (f.country IS NULL OR f.country != 'VN') "  // recipient (friend) must not be VN
         + soldAccountClause('f')
         + giftedClause + anySentClause + sentItemsClause + exN.sql + 'ORDER BY ' + prio.sql + 'f.added_at ASC LIMIT ?'
     ).bind(...params));
@@ -461,10 +467,15 @@ async function getGame2Friends(env, { account, limit, game, excludeNames, priori
     const priorItem = game.requires_prior_sent_item;
     const itemName = game.item_name;
     const params = [account];
-    // country param sits right after `account` (see the WHERE below); default "not VN".
+    // Gate on the ACCOUNT's (sender's) country, not the friend's. country param
+    // sits right after `account` (see the WHERE below); default "account not VN,
+    // or VN but with a non-VND wallet". Byte-identical with gift_api.js
+    // getGame2Friends (parity: AC-9).
     const countryClause = country
-        ? '  AND upper(f.country) = upper(?) '
-        : "  AND (f.country IS NULL OR f.country != 'VN') ";
+        ? '  AND upper(a.country) = upper(?) '
+        : "  AND (a.country IS NULL OR a.country != 'VN' "
+          + "       OR (a.wallet_currency IS NOT NULL "
+          + "           AND upper(a.wallet_currency) != 'VND')) ";
     if (country) params.push(country);
     let priorClause = '';
     if (priorItem) { priorClause = '  AND EXISTS (    SELECT 1 FROM sent_gifts sg1     WHERE sg1.item_name = ?       AND (sg1.recipient_steam_id = f.friend_steam_id            OR lower(sg1.recipient_name) = lower(f.friend_name))  ) '; params.push(priorItem); }
@@ -472,10 +483,10 @@ async function getGame2Friends(env, { account, limit, game, excludeNames, priori
     if (game.exclude_prior_gifted) excludeGiftedClause = '  AND NOT EXISTS (    SELECT 1 FROM friends f3     WHERE f3.gifted_at IS NOT NULL AND f3.gifted_at > 0       AND (f3.friend_steam_id = f.friend_steam_id            OR lower(f3.friend_name) = lower(f.friend_name))  ) ';
     const excludeSentItems = game.exclude_if_sent_items || [];
     let excludeSentClause = '';
-    for (let i = 0; i < excludeSentItems.length; i++) excludeSentClause += '  AND NOT EXISTS (    SELECT 1 FROM sent_gifts sg3     WHERE sg3.item_name = ?       AND (sg3.recipient_steam_id = f.friend_steam_id            OR lower(sg3.recipient_name) = lower(f.friend_name))  ) ';
+    for (let i = 0; i < excludeSentItems.length; i++) excludeSentClause += "  AND NOT EXISTS (    SELECT 1 FROM sent_gifts sg3     WHERE sg3.item_name = ?       AND (sg3.recipient_steam_id = f.friend_steam_id            OR lower(sg3.recipient_name) = lower(f.friend_name))       AND (sg3.status IS NULL OR sg3.status != 'refunded')  ) ";
     params.push(...excludeSentItems);
     let excludeAnySentClause = '';
-    if (game.exclude_if_any_sent_gift) excludeAnySentClause = '  AND NOT EXISTS (    SELECT 1 FROM sent_gifts sg4     WHERE (sg4.recipient_steam_id = f.friend_steam_id            OR lower(sg4.recipient_name) = lower(f.friend_name))  ) ';
+    if (game.exclude_if_any_sent_gift) excludeAnySentClause = "  AND NOT EXISTS (    SELECT 1 FROM sent_gifts sg4     WHERE (sg4.recipient_steam_id = f.friend_steam_id            OR lower(sg4.recipient_name) = lower(f.friend_name))       AND (sg4.status IS NULL OR sg4.status != 'refunded')  ) ";
     const excludeFailedClause = '  AND NOT EXISTS (    SELECT 1 FROM friends ff     WHERE ff.gifted_at = -1       AND (ff.friend_steam_id = f.friend_steam_id            OR lower(ff.friend_name) = lower(f.friend_name))  ) ';
     const exN = excludeNamesClause('f', excludeNames);
     const prio = priorityOrderClause('f', priorityNames);
@@ -483,10 +494,11 @@ async function getGame2Friends(env, { account, limit, game, excludeNames, priori
     const rows = await rowsOf(env.DB.prepare(
         'SELECT f.friend_name, f.friend_steam_id FROM accounts a JOIN friends f ON f.account_steam_id = a.steam_id WHERE a.account_name = ? '
         + countryClause
+        + "  AND (f.country IS NULL OR f.country != 'VN') "  // recipient (friend) must not be VN
         + "  AND f.friend_steam_id IS NOT NULL AND f.friend_steam_id != '' "
         + soldAccountClause('f')
         + priorClause + excludeGiftedClause + excludeSentClause + excludeAnySentClause + excludeFailedClause
-        + '  AND NOT EXISTS (    SELECT 1 FROM sent_gifts sg2     WHERE sg2.item_name = ?       AND (sg2.recipient_steam_id = f.friend_steam_id            OR lower(sg2.recipient_name) = lower(f.friend_name))  ) '
+        + "  AND NOT EXISTS (    SELECT 1 FROM sent_gifts sg2     WHERE sg2.item_name = ?       AND (sg2.recipient_steam_id = f.friend_steam_id            OR lower(sg2.recipient_name) = lower(f.friend_name))       AND (sg2.status IS NULL OR sg2.status != 'refunded')  ) "
         + exN.sql + 'ORDER BY ' + prio.sql + 'f.gifted_at ASC LIMIT ?'
     ).bind(...params));
     return { candidates: rows.map((r) => ({ friend_name: r.friend_name, friend_steam_id: r.friend_steam_id })), reason: rows.length ? null : `Account '${account}' has no ${itemName}-eligible friends left` };
@@ -502,12 +514,59 @@ async function recordGift(env, account, friend_name, game_name) {
     }
     return (await env.DB.prepare('UPDATE friends SET gifted_at = ?, gifted_game = ? WHERE friend_steam_id = ? AND gifted_at IS NULL').bind(ts, game_name, row.friend_steam_id).run()).meta.changes;
 }
+// Callers of /api/gift/record-* often send only friend_name. Without a steam_id the
+// sent_gifts row can never join to the recipient account in /api/gifts/sent, so resolve
+// it from the gifter's own friend list; managed accounts are then matched by
+// linkSentGiftRecipients (persona / login / email local-part).
+async function resolveRecipientSteamId(env, gifterSteamId, friend_name) {
+    if (!friend_name) return null;
+    if (gifterSteamId) {
+        const f = await env.DB.prepare('SELECT friend_steam_id FROM friends WHERE account_steam_id = ? AND friend_name = ? AND friend_steam_id IS NOT NULL LIMIT 1').bind(gifterSteamId, friend_name).first();
+        if (f && f.friend_steam_id) return f.friend_steam_id;
+    }
+    return null; // managed-account matching is done by linkSentGiftRecipients
+}
+
+// Link every sent_gifts row that has a recipient_name but no recipient_steam_id to the
+// managed account whose persona, login, or email local-part (before '@') equals that
+// name — only when exactly ONE account matches. Every recipient join (/api/gifts/sent,
+// the gift_item account filter, /api/shop/gift-items) is on recipient_steam_id, so this
+// keeps them working for name-only rows. Cheap: it only touches still-unlinked rows.
+// Run after any write that could create an unlinked gift or a newly-matchable account.
+// Mirror an account's country onto the friends rows that ARE this account: rows whose
+// friend_steam_id is its SteamID, OR whose friend_name equals (lowercase compare) its
+// login, persona, or email local-part (before '@'). The name match reaches accounts
+// uploaded without a SteamID (pending:<login> stubs) and friend rows whose steam_id
+// was never loaded. `!= country` skips rows already at that country (no churn).
+// Must stay identical in cf/worker.js, store.js and db.js.
+// Binds: country, now, country, steam_id, steam_id, steam_id, steam_id.
+const FRIEND_COUNTRY_SQL = 'UPDATE friends SET country = ?, updated_at = ? '
+    + 'WHERE (country IS NULL OR country != ?) AND (friend_steam_id = ? OR lower(friend_name) IN ('
+    + 'SELECT lower(account_name) FROM accounts WHERE steam_id = ? AND account_name IS NOT NULL '
+    + 'UNION SELECT lower(persona) FROM accounts WHERE steam_id = ? AND persona IS NOT NULL '
+    + "UNION SELECT lower(substr(email, 1, instr(email, '@') - 1)) FROM accounts WHERE steam_id = ? AND instr(email, '@') > 1))";
+
+const RECIPIENT_MATCH = "a.steam_id NOT LIKE 'pending:%' AND ("
+    + "lower(a.persona) = lower(sent_gifts.recipient_name) "
+    + "OR lower(a.account_name) = lower(sent_gifts.recipient_name) "
+    + "OR (instr(a.email, '@') > 0 AND lower(substr(a.email, 1, instr(a.email, '@') - 1)) = lower(sent_gifts.recipient_name)))";
+async function linkSentGiftRecipients(DB) {
+    const r = await DB.prepare(
+        `UPDATE sent_gifts SET recipient_steam_id = (SELECT a.steam_id FROM accounts a WHERE ${RECIPIENT_MATCH} LIMIT 1), updated_at = unixepoch() `
+        + `WHERE recipient_steam_id IS NULL AND trim(coalesce(recipient_name, '')) <> '' `
+        + `AND (SELECT count(DISTINCT a.steam_id) FROM accounts a WHERE ${RECIPIENT_MATCH}) = 1`
+    ).run();
+    return Number((r.meta && r.meta.changes) || 0);
+}
 async function recordGame2Gift(env, account, friend_name, friend_steam_id, item_name, subid, status) {
     const gifter = await env.DB.prepare('SELECT steam_id FROM accounts WHERE account_name = ?').bind(account).first();
     const accId = gifter ? gifter.steam_id : null;
+    if (!friend_steam_id) friend_steam_id = await resolveRecipientSteamId(env, accId, friend_name);
     const gid = `local-${subid}-${accId}-${friend_steam_id}-${now()}`;
-    return (await env.DB.prepare('INSERT OR IGNORE INTO sent_gifts (gift_id, account_steam_id, recipient_steam_id, recipient_name, item_name, detail, sent_at, status, store_url, scanned_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    const changes = (await env.DB.prepare('INSERT OR IGNORE INTO sent_gifts (gift_id, account_steam_id, recipient_steam_id, recipient_name, item_name, detail, sent_at, status, store_url, scanned_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .bind(gid, accId, friend_steam_id, friend_name, item_name, 'Steam Gift', null, status || 'pending', null, now()).run()).meta.changes;
+    if (!friend_steam_id && changes) await linkSentGiftRecipients(env.DB);
+    return changes;
 }
 
 // --- API routing ------------------------------------------------------------
@@ -545,7 +604,7 @@ async function handleIngest(env, b) {
     const SENT_GIFT_UPSERT =
         'INSERT INTO sent_gifts (gift_id, account_steam_id, recipient_steam_id, recipient_name, item_name, detail, sent_at, status, store_url, scanned_at, created_at, updated_at) '
         + 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) '
-        + 'ON CONFLICT(gift_id) DO UPDATE SET recipient_steam_id=excluded.recipient_steam_id, recipient_name=excluded.recipient_name, '
+        + 'ON CONFLICT(gift_id) DO UPDATE SET recipient_steam_id=COALESCE(excluded.recipient_steam_id, sent_gifts.recipient_steam_id), recipient_name=excluded.recipient_name, '
         + 'item_name=excluded.item_name, detail=excluded.detail, sent_at=excluded.sent_at, status=excluded.status, '
         + 'store_url=excluded.store_url, scanned_at=excluded.scanned_at, updated_at=excluded.updated_at';
     const reconcileSentGiftsOp = async (accountSteamID, liveGifts) => {
@@ -556,6 +615,7 @@ async function handleIngest(env, b) {
         for (let i = 0; i < deleted.length; i += 500) { const c = deleted.slice(i, i + 500); stmts.push(DB.prepare(`DELETE FROM sent_gifts WHERE account_steam_id = ? AND gift_id IN (${c.map(() => '?').join(', ')})`).bind(accountSteamID, ...c)); }
         for (const g of liveGifts) stmts.push(DB.prepare(SENT_GIFT_UPSERT).bind(g.gift_id, accountSteamID, g.recipient_steam_id ?? null, g.recipient_name ?? null, g.item_name ?? null, g.detail ?? null, ingestGiftedAt(g.sent_at), g.status ?? null, g.store_url ?? null, ts, ts, ts));
         await batchAll(stmts);
+        await linkSentGiftRecipients(DB);
         return { kept: liveGifts.length, deleted };
     };
 
@@ -577,20 +637,24 @@ async function handleIngest(env, b) {
             return true;
         case 'saveAccount': {
             const p = { ...(b.partial || {}) };
+            if (p.country != null) p.country = String(p.country).trim().toUpperCase() || null;
             if (p.wallet_currency != null || p.wallet_balance_cents != null || p.steam_level != null) {
                 const row = await first('SELECT loan_id FROM accounts WHERE steam_id = ?', p.steam_id);
                 if (row && row.loan_id != null) { p.wallet_currency = null; p.wallet_balance_cents = null; p.steam_level = null; }
             }
             await run('INSERT INTO accounts (steam_id, account_name, persona, country, email, wallet_currency, wallet_balance_cents, steam_level, steam_points, source, steam_password, email_password, scanned_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(steam_id) DO UPDATE SET account_name = COALESCE(excluded.account_name, accounts.account_name), persona = COALESCE(excluded.persona, accounts.persona), country = COALESCE(excluded.country, accounts.country), email = COALESCE(excluded.email, accounts.email), wallet_currency = COALESCE(excluded.wallet_currency, accounts.wallet_currency), wallet_balance_cents = COALESCE(excluded.wallet_balance_cents, accounts.wallet_balance_cents), steam_level = COALESCE(excluded.steam_level, accounts.steam_level), steam_points = COALESCE(excluded.steam_points, accounts.steam_points), source = COALESCE(excluded.source, accounts.source), steam_password = COALESCE(excluded.steam_password, accounts.steam_password), email_password = COALESCE(excluded.email_password, accounts.email_password), scanned_at = excluded.scanned_at, updated_at = excluded.updated_at',
                 p.steam_id, p.account_name ?? null, p.persona ?? null, p.country ?? null, p.email ?? null, p.wallet_currency ?? null, p.wallet_balance_cents ?? null, p.steam_level ?? null, p.steam_points ?? null, p.source ?? null, p.steam_password ?? null, p.email_password ?? null, ts, ts, ts);
-            if (p.country && !String(p.steam_id).startsWith('pending:')) await run('UPDATE friends SET country = ?, updated_at = ? WHERE friend_steam_id = ? AND (country IS NULL OR country != ?)', p.country, ts, p.steam_id, p.country);
+            if (p.country) await run(FRIEND_COUNTRY_SQL, p.country, ts, p.country, p.steam_id, p.steam_id, p.steam_id, p.steam_id);
+            if (!String(p.steam_id).startsWith('pending:') && (p.persona || p.account_name || p.email)) await linkSentGiftRecipients(DB);
             return true;
         }
         case 'addAccountStub': {
-            const p = b.partial || {};
+            const p = { ...(b.partial || {}) };
+            if (p.country != null) p.country = String(p.country).trim().toUpperCase() || null;
             await run('INSERT INTO accounts (steam_id, account_name, email, source, shared_secret, steam_password, email_password, country, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(steam_id) DO UPDATE SET account_name = COALESCE(excluded.account_name, accounts.account_name), email = COALESCE(excluded.email, accounts.email), source = COALESCE(excluded.source, accounts.source), shared_secret = COALESCE(excluded.shared_secret, accounts.shared_secret), steam_password = COALESCE(excluded.steam_password, accounts.steam_password), email_password = COALESCE(excluded.email_password, accounts.email_password), country = COALESCE(excluded.country, accounts.country), updated_at = excluded.updated_at',
                 p.steam_id, p.account_name ?? null, p.email ?? null, p.source ?? null, p.shared_secret ?? null, p.steam_password ?? null, p.email_password ?? null, p.country ?? null, ts, ts);
-            if (p.country && !String(p.steam_id).startsWith('pending:')) await run('UPDATE friends SET country = ?, updated_at = ? WHERE friend_steam_id = ? AND (country IS NULL OR country != ?)', p.country, ts, p.steam_id, p.country);
+            if (p.country) await run(FRIEND_COUNTRY_SQL, p.country, ts, p.country, p.steam_id, p.steam_id, p.steam_id, p.steam_id);
+            if (!String(p.steam_id).startsWith('pending:') && (p.persona || p.account_name || p.email)) await linkSentGiftRecipients(DB);
             return true;
         }
         case 'dropPendingStub':
@@ -1227,6 +1291,7 @@ function offerFilter(url) {
     if (method === 'POST' && (/^\/api\/accounts\/\d{17}\/(run|login|remove-friends)$/.test(p))) return proxyToBox(req, env, url);
     if (/^\/api\/accounts\/login\//.test(p)) return proxyToBox(req, env, url);
 
+    if (method === 'POST' && p === '/api/gifts/sent/link') return json({ ok: true, linked: await linkSentGiftRecipients(env.DB) });
     if (method === 'GET' && p === '/api/gifts/sent') return json(await rowsOf(env.DB.prepare('SELECT s.*, a.account_name, ra.steam_id AS recipient_account_id, ra.account_name AS recipient_account_name FROM sent_gifts s LEFT JOIN accounts a ON a.steam_id = s.account_steam_id LEFT JOIN accounts ra ON ra.steam_id = s.recipient_steam_id ORDER BY s.sent_at IS NULL, s.sent_at ASC')));
     // Admin: delete sent-gift rows by gift_id (DB-only cleanup; a live gift that is
     // still pending on Steam will reappear on the next sync).
@@ -1240,6 +1305,31 @@ function offerFilter(url) {
             deleted += (await env.DB.prepare(`DELETE FROM sent_gifts WHERE gift_id IN (${c.map(() => '?').join(', ')})`).bind(...c).run()).meta.changes;
         }
         return json({ deleted });
+    }
+    // Admin: refund sent-gift rows by gift_id (DB-only bookkeeping — no Steam
+    // action). Marks each row 'refunded' and frees its recipient (clears the
+    // recipient's friends.gifted_at/gifted_game) so they can be gifted that game
+    // again. A gift still pending on Steam reappears as 'pending' on the next sync.
+    if (method === 'POST' && p === '/api/gifts/sent/refund') {
+        const b = await body();
+        const ids = Array.isArray(b.gift_ids) ? b.gift_ids.map(String).filter(Boolean) : [];
+        if (!ids.length) return json({ error: 'gift_ids[] required' }, 400);
+        let refunded = 0, freed = 0;
+        for (const id of ids) {
+            const g = await env.DB.prepare('SELECT account_steam_id, recipient_steam_id, recipient_name FROM sent_gifts WHERE gift_id = ?').bind(id).first();
+            if (!g) continue;
+            refunded += (await env.DB.prepare("UPDATE sent_gifts SET status = 'refunded', updated_at = unixepoch() WHERE gift_id = ?").bind(id).run()).meta.changes;
+            // Free the recipient: mirror recordGift's marking so the un-gift reaches
+            // the same friends rows. With a SteamID, that's every account's row for
+            // the recipient (recordGift propagates by friend_steam_id); name-only, it
+            // is the sender's row for that name. gifted_at = -1 (FAILED) rows are left.
+            if (g.recipient_steam_id) {
+                freed += (await env.DB.prepare('UPDATE friends SET gifted_at = NULL, gifted_game = NULL, updated_at = unixepoch() WHERE friend_steam_id = ? AND gifted_at IS NOT NULL AND gifted_at > 0').bind(g.recipient_steam_id).run()).meta.changes;
+            } else if (g.recipient_name) {
+                freed += (await env.DB.prepare('UPDATE friends SET gifted_at = NULL, gifted_game = NULL, updated_at = unixepoch() WHERE account_steam_id = ? AND lower(friend_name) = lower(?) AND gifted_at IS NOT NULL AND gifted_at > 0').bind(g.account_steam_id, g.recipient_name).run()).meta.changes;
+            }
+        }
+        return json({ refunded, freed });
     }
     if (method === 'POST' && p === '/api/gifts/sync') return proxyToBox(req, env, url);
 

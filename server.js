@@ -1229,6 +1229,35 @@ async function handleAPI(req, res, url) {
         return sendJSON(res, 200, { deleted });
     }
 
+    // Admin: refund sent-gift rows by gift_id (DB-only bookkeeping — no Steam
+    // action). Marks each row 'refunded' and frees its recipient (clears the
+    // recipient's friends.gifted_at/gifted_game) so they can be gifted again. A
+    // gift still pending on Steam reappears as 'pending' on the next sync.
+    if (method === 'POST' && p === '/api/gifts/sent/refund') {
+        const b = await readBody(req);
+        const ids = Array.isArray(b.gift_ids) ? b.gift_ids.map(String).filter(Boolean) : [];
+        if (!ids.length) return sendJSON(res, 400, { error: 'gift_ids[] required' });
+        const getGift = db.prepare('SELECT account_steam_id, recipient_steam_id, recipient_name FROM sent_gifts WHERE gift_id = ?');
+        const markRefunded = db.prepare("UPDATE sent_gifts SET status = 'refunded', updated_at = unixepoch() WHERE gift_id = ?");
+        // Mirror recordGift's marking so the un-gift reaches the same friends rows:
+        // by friend_steam_id across accounts when known, else the sender's row for
+        // that name. gifted_at = -1 (FAILED) rows are left untouched.
+        const freeById = db.prepare('UPDATE friends SET gifted_at = NULL, gifted_game = NULL, updated_at = unixepoch() WHERE friend_steam_id = ? AND gifted_at IS NOT NULL AND gifted_at > 0');
+        const freeByName = db.prepare('UPDATE friends SET gifted_at = NULL, gifted_game = NULL, updated_at = unixepoch() WHERE account_steam_id = ? AND lower(friend_name) = lower(?) AND gifted_at IS NOT NULL AND gifted_at > 0');
+        const result = db.transaction(() => {
+            let refunded = 0, freed = 0;
+            for (const id of ids) {
+                const g = getGift.get(id);
+                if (!g) continue;
+                refunded += markRefunded.run(id).changes;
+                if (g.recipient_steam_id) freed += freeById.run(g.recipient_steam_id).changes;
+                else if (g.recipient_name) freed += freeByName.run(g.account_steam_id, g.recipient_name).changes;
+            }
+            return { refunded, freed };
+        })();
+        return sendJSON(res, 200, result);
+    }
+
     if (method === 'POST' && p === '/api/gifts/sync') {
         const { account_name, concurrency, timeout } = await readBody(req);
         // Same account selection as sync_sent_gifts.js: accounts that have
@@ -1333,13 +1362,26 @@ async function handleAPI(req, res, url) {
         // caller explicitly asks to rescan. Matching is by login name, case-insensitive.
         const parsedCount = accounts.length;
         let skippedExisting = [];
+        const countryUpdated = [];
         if (!rescan) {
             const existing = new Set(await store.accountNames());
             skippedExisting = accounts.filter((a) => existing.has(a.username.toLowerCase())).map((a) => a.username);
+            // Re-uploading an existing account still applies the line's country (and,
+            // through addAccountStub, mirrors it onto that account's friends rows by
+            // steam_id / lowercase name) — same result as the first upload. Only the
+            // country is sent; COALESCE keeps every other stored field as-is.
+            for (const a of accounts) {
+                if (!a.country || !existing.has(a.username.toLowerCase())) continue;
+                const row = await store.accountByName(a.username);
+                if (!row || !row.steam_id) continue;
+                await store.addAccountStub({ steam_id: row.steam_id, account_name: row.account_name, country: a.country });
+                countryUpdated.push(row.account_name);
+            }
             accounts = accounts.filter((a) => !existing.has(a.username.toLowerCase()));
         }
         if (accounts.length === 0) {
             return sendJSON(res, 200, {
+                country_updated: countryUpdated,
                 skipped_existing: skippedExisting, skipped_failed: skippedFailed, parsed: parsedCount, queued: 0,
                 message: `All ${parsedCount} account(s) already exist in the DB. Enable "rescan existing" to force.`
             });
@@ -1372,7 +1414,7 @@ async function handleAPI(req, res, url) {
             }
             return sendJSON(res, 200, {
                 mode: 'add-only', added: added.length + addedPending.length,
-                added_names: added, added_pending: addedPending,
+                added_names: added, added_pending: addedPending, country_updated: countryUpdated,
                 skipped_existing: skippedExisting, skipped_failed: skippedFailed
             });
         }
@@ -1393,6 +1435,7 @@ async function handleAPI(req, res, url) {
         });
         if (skippedFailed.length) jobLog(job, `Skipped ${skippedFailed.length} failed/invalid line(s): ${skippedFailed.join(', ')}`);
         if (skippedExisting.length) jobLog(job, `Skipped ${skippedExisting.length} already in DB: ${skippedExisting.join(', ')}`);
+        if (countryUpdated.length) jobLog(job, `Country updated on ${countryUpdated.length} existing account(s): ${countryUpdated.join(", ")}`);
         enqueueSteamJob(job, () => runScanJob(job, accounts, to, { idOnly: !!idOnly }));
         return sendJSON(res, 202, jobView(job, false));
     }

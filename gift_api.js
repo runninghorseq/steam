@@ -58,12 +58,16 @@ function getOldestFriendNames({ account, limit, gameName, game, excludeNames, pr
     const exN = excludeNamesClause('f', excludeNames);
     const prio = priorityOrderClause('f', priorityNames);
     const params = [account];
-    // country: pin to one country when given (its bound param sits right after
-    // `account`, matching where the clause appears in the WHERE below); else the
-    // default "anything but VN".
+    // Gate on the ACCOUNT's (sender's) country, not the friend's: pin to one
+    // country when given (its bound param sits right after `account`, matching
+    // where the clause appears in the WHERE below); else the default "account is
+    // anything but VN — but a VN account whose wallet is NOT in VND is still
+    // valid (it can gift cross-region without the VND-wallet price block)".
     const countryClause = country
-        ? '  AND upper(f.country) = upper(?) '
-        : "  AND (f.country IS NULL OR f.country != 'VN') ";
+        ? '  AND upper(a.country) = upper(?) '
+        : "  AND (a.country IS NULL OR a.country != 'VN' "
+          + "       OR (a.wallet_currency IS NOT NULL "
+          + "           AND upper(a.wallet_currency) != 'VND')) ";
     if (country) params.push(country);
 
     let giftedClause;
@@ -93,6 +97,7 @@ function getOldestFriendNames({ account, limit, gameName, game, excludeNames, pr
             '    SELECT 1 FROM sent_gifts sg ' +
             '    WHERE (sg.recipient_steam_id = f.friend_steam_id ' +
             '           OR lower(sg.recipient_name) = lower(f.friend_name))' +
+            "      AND (sg.status IS NULL OR sg.status != 'refunded')" +
             '  ) ';
     }
 
@@ -105,6 +110,7 @@ function getOldestFriendNames({ account, limit, gameName, game, excludeNames, pr
             '    WHERE sgi.item_name = ? ' +
             '      AND (sgi.recipient_steam_id = f.friend_steam_id ' +
             '           OR lower(sgi.recipient_name) = lower(f.friend_name))' +
+            "      AND (sgi.status IS NULL OR sgi.status != 'refunded')" +
             '  ) ';
     }
     params.push(...excludeSentItems);
@@ -119,6 +125,7 @@ function getOldestFriendNames({ account, limit, gameName, game, excludeNames, pr
         '  AND f.added_at IS NOT NULL AND f.added_at > 0 ' +
         '  AND f.gifted_at IS NULL ' +
         countryClause +
+        "  AND (f.country IS NULL OR f.country != 'VN') " +  // recipient must not be VN
         soldAccountClause('f') +
         giftedClause + anySentClause + sentItemsClause + exN.sql +
         'ORDER BY ' + prio.sql + 'f.added_at ASC LIMIT ?'
@@ -126,7 +133,7 @@ function getOldestFriendNames({ account, limit, gameName, game, excludeNames, pr
 
     return {
         candidates: rows.map((r) => ({ friend_name: r.friend_name, friend_steam_id: null })),
-        reason: rows.length ? null : `Account '${account}' has no giftable friends left (ungifted, non-VN)`
+        reason: rows.length ? null : `Account '${account}' has no giftable friends left (ungifted, non-VN or non-VND wallet)`
     };
 }
 
@@ -138,10 +145,14 @@ function getGame2Friends({ account, limit, game, excludeNames, priorityNames, co
     const priorItem = game.requires_prior_sent_item;
     const itemName = game.item_name;
     const params = [account];
-    // country param sits right after `account` (see the WHERE below); default "not VN".
+    // Gate on the ACCOUNT's (sender's) country, not the friend's. country param
+    // sits right after `account` (see the WHERE below); default "account not VN,
+    // or VN but with a non-VND wallet".
     const countryClause = country
-        ? '  AND upper(f.country) = upper(?) '
-        : "  AND (f.country IS NULL OR f.country != 'VN') ";
+        ? '  AND upper(a.country) = upper(?) '
+        : "  AND (a.country IS NULL OR a.country != 'VN' "
+          + "       OR (a.wallet_currency IS NOT NULL "
+          + "           AND upper(a.wallet_currency) != 'VND')) ";
     if (country) params.push(country);
 
     let priorClause = '';
@@ -176,6 +187,7 @@ function getGame2Friends({ account, limit, game, excludeNames, priorityNames, co
             '    WHERE sg3.item_name = ? ' +
             '      AND (sg3.recipient_steam_id = f.friend_steam_id ' +
             '           OR lower(sg3.recipient_name) = lower(f.friend_name))' +
+            "      AND (sg3.status IS NULL OR sg3.status != 'refunded')" +
             '  ) ';
     }
     params.push(...excludeSentItems);
@@ -187,6 +199,7 @@ function getGame2Friends({ account, limit, game, excludeNames, priorityNames, co
             '    SELECT 1 FROM sent_gifts sg4 ' +
             '    WHERE (sg4.recipient_steam_id = f.friend_steam_id ' +
             '           OR lower(sg4.recipient_name) = lower(f.friend_name))' +
+            "      AND (sg4.status IS NULL OR sg4.status != 'refunded')" +
             '  ) ';
     }
 
@@ -210,6 +223,7 @@ function getGame2Friends({ account, limit, game, excludeNames, priorityNames, co
         'FROM accounts a JOIN friends f ON f.account_steam_id = a.steam_id ' +
         'WHERE a.account_name = ? ' +
         countryClause +
+        "  AND (f.country IS NULL OR f.country != 'VN') " +  // recipient must not be VN
         "  AND f.friend_steam_id IS NOT NULL AND f.friend_steam_id != '' " +
         soldAccountClause('f') +
         priorClause + excludeGiftedClause + excludeSentClause + excludeAnySentClause + excludeFailedClause +
@@ -218,6 +232,7 @@ function getGame2Friends({ account, limit, game, excludeNames, priorityNames, co
         '    WHERE sg2.item_name = ? ' +
         '      AND (sg2.recipient_steam_id = f.friend_steam_id ' +
         '           OR lower(sg2.recipient_name) = lower(f.friend_name))' +
+        "      AND (sg2.status IS NULL OR sg2.status != 'refunded')" +
         '  ) ' +
         exN.sql +
         'ORDER BY ' + prio.sql + 'f.gifted_at ASC LIMIT ?'

@@ -452,10 +452,12 @@ function viewSent() {
         .filter(Boolean))];
 
     const delBtn = el('button', { className: 'act danger', disabled: true }, 'Delete selected');
+    const refundBtn = el('button', { className: 'act', disabled: true }, 'Refund selected');
     const noteBtn = el('button', { className: 'act', disabled: true }, 'Add note to account');
     const paintSel = () => {
-        delBtn.disabled = noteBtn.disabled = selected.size === 0;
+        delBtn.disabled = refundBtn.disabled = noteBtn.disabled = selected.size === 0;
         delBtn.textContent = selected.size ? `Delete selected (${selected.size})` : 'Delete selected';
+        refundBtn.textContent = selected.size ? `Refund selected (${selected.size})` : 'Refund selected';
         const n = selectedAccountIds().length;
         noteBtn.textContent = n ? `Add note to account (${n})` : 'Add note to account';
     };
@@ -466,6 +468,18 @@ function viewSent() {
         try {
             const r = await api('/api/gifts/sent/delete', { method: 'POST', body: JSON.stringify({ gift_ids: [...selected] }) });
             toast(`Deleted ${r.deleted} sent gift(s)`);
+            load();
+        } catch (e) { toast(e.message, true); paintSel(); }
+    };
+    // Refund (DB-only bookkeeping): mark the selected gifts 'refunded' and free
+    // their recipients so they're giftable again. No Steam action is taken.
+    refundBtn.onclick = async () => {
+        if (!selected.size) return;
+        if (!confirm(`Refund ${selected.size} sent gift(s)?\n\nMarks each row 'refunded' and frees the recipient (they become giftable again). This only edits the DB — no refund is requested on Steam, and a gift still pending there reappears on the next sync.`)) return;
+        refundBtn.disabled = true;
+        try {
+            const r = await api('/api/gifts/sent/refund', { method: 'POST', body: JSON.stringify({ gift_ids: [...selected] }) });
+            toast(`Refunded ${r.refunded} gift(s), freed ${r.freed} recipient row(s)`);
             load();
         } catch (e) { toast(e.message, true); paintSel(); }
     };
@@ -483,7 +497,8 @@ function viewSent() {
         paintSel();
     };
     bar.insertBefore(delBtn, bar.querySelector('.count'));
-    bar.insertBefore(noteBtn, delBtn);
+    bar.insertBefore(refundBtn, delBtn);
+    bar.insertBefore(noteBtn, refundBtn);
     bar.insertBefore(refresh, noteBtn);
 
     const selectAll = el('input', { type: 'checkbox', title: 'Select all' });
